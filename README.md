@@ -1,6 +1,6 @@
 # RouteBench
 
-Measure TCP latency, UDP loss and jitter, throughput, latency under load, and HTTPS response times from your device to a VPS. Each run prints a summary and saves a JSON report.
+RouteBench measures latency, jitter, packet loss, throughput, and HTTPS response times between a client and a server. Each run prints a summary and saves a JSON report.
 
 ## On the VPS
 
@@ -11,7 +11,7 @@ chmod +x routebench
 ./routebench serve
 ```
 
-No domain or certificate setup is required. Keep `quota.json.key` private and persistent. Share the printed client command through a trusted channel, replacing `VPS_IP` with your public IPv4 address.
+Keep `quota.json.key` private and preserve it across restarts. Replace `VPS_IP` in the printed command with your public IPv4 address, then share the command through a trusted channel.
 
 Allow TCP and UDP on port **8443** only from intended clients. Anyone who can reach the server can start a test and consume several GiB.
 
