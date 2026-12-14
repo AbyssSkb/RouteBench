@@ -87,8 +87,11 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 			}
 		}
 	}()
-	if env.Protocol != protocol.Name || env.Plan != c.Plan || env.Version != protocol.Version {
-		return r, errors.New("incompatible server version or test plan")
+	if env.Protocol != protocol.Name {
+		return r, fmt.Errorf("incompatible server protocol: got %q, expected %q", env.Protocol, protocol.Name)
+	}
+	if env.Plan != c.Plan {
+		return r, errors.New("incompatible test plan")
 	}
 	p.Note("%s → %s  %s  payload limit: %.2f GiB", c.Base, c.Addr, protocol.Name, float64(env.Limit)/(1<<30))
 	p.Begin("Checking background traffic", 0)

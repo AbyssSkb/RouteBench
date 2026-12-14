@@ -31,9 +31,9 @@ On Linux or macOS, replace `VPS_IP` with your VPS's public IPv4 address:
 curl -fsSL https://github.com/AbyssSkb/RouteBench/releases/latest/download/routebench.sh | sh -s -- VPS_IP
 ```
 
-The script verifies the downloaded binary's SHA-256 hash and removes the binary after the test. For older servers, use the version-specific command printed at startup.
+The script verifies the downloaded binary's SHA-256 hash and removes the binary after the test.
 
-If you built or downloaded the same version on your device, run it directly:
+If you already have the binary on your device, run it directly:
 
 ```sh
 ./routebench run VPS_IP

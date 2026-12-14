@@ -49,14 +49,13 @@ digest() {
 # Pin the local toolchain externally for byte-identical rebuilds.
 export GOENV=off GOFLAGS='' GOWORK=off GOTOOLCHAIN=local GOPROXY=off
 export CGO_ENABLED=0 GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0
-module=$(go list -m)
 for os in darwin linux windows; do
     for arch in amd64 arm64; do
         target=$os-$arch
         name=routebench-$target
         if [ "$os" = windows ]; then name=$name.exe; fi
         GOOS=$os GOARCH=$arch go build -mod=readonly -trimpath -buildvcs=false \
-            -pgo=off -ldflags="-s -w -buildid= -X $module/internal/server.releaseBase=$base" \
+            -pgo=off -ldflags="-s -w -buildid=" \
             -o "$stage/$name" ./cmd/routebench
         digest "$stage/$name"
         printf 's|@%s@|%s|g\n' "$target" "$hash" >> "$stage/pins.sed"

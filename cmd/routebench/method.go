@@ -11,7 +11,7 @@ func method(w io.Writer) {
 	p := protocol.Standard
 	fmt.Fprintf(w, `RouteBench %s / %s — measurement contract
 
-Run the same version on your device and VPS. Connect by IPv4 address or hostname.
+Connect by IPv4 address or hostname. Both ends must use the same protocol and test plan.
 TLS encrypts the connection without authenticating the server unless you supply -ca.
 No ICMP, proxy variables, redirects, DNS timing or composite score.
 The measured path includes both hosts, the client's access link, NAT and transit.

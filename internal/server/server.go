@@ -21,8 +21,7 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
 )
 
-// Set by the release builder to the versioned download URL.
-var releaseBase string
+const launcherURL = "https://github.com/AbyssSkb/RouteBench/releases/latest/download/routebench.sh"
 
 type Server struct {
 	Plan    protocol.Plan
@@ -95,11 +94,7 @@ func Serve(ctx context.Context, addr, cert, key string, p Policy) error {
 		host = "VPS_IP"
 	}
 	target := net.JoinHostPort(host, strconv.Itoa(a.Port))
-	if releaseBase != "" {
-		fmt.Fprintf(os.Stderr, "Client: curl -fsSL '%s/routebench.sh' | sh -s -- %s\n", releaseBase, target)
-	} else {
-		fmt.Fprintf(os.Stderr, "Client: routebench run %s\n", target)
-	}
+	fmt.Fprintf(os.Stderr, "Client: curl -fsSL %s | sh -s -- %s\n", launcherURL, target)
 	err = srv.ServeTLS(l, "", "")
 	if errors.Is(err, http.ErrServerClosed) {
 		err = nil
