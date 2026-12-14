@@ -1,34 +1,46 @@
 # RouteBench
 
-RouteBench measures latency, jitter, packet loss, throughput, and HTTPS response times between a client and a server. Each run prints a summary and saves a JSON report.
+Measure latency, jitter, packet loss, throughput, and HTTPS response times between your device and a VPS. Each run prints a summary and saves a JSON report.
 
-## On the VPS
+## Install on the VPS
 
-Download the [release binary](https://github.com/AbyssSkb/RouteBench/releases/latest) for your OS and architecture, name it `routebench`, and run it in a private, persistent directory:
+Choose one of the following:
+
+- **Download a binary** from [GitHub Releases](https://github.com/AbyssSkb/RouteBench/releases/latest) for your OS and architecture. Rename it to `routebench` and run `chmod +x routebench` on Linux or macOS.
+- **Build from source** with Go 1.25 or later:
+
+  ```sh
+  git clone https://github.com/AbyssSkb/RouteBench.git
+  cd RouteBench
+  go build -o routebench ./cmd/routebench
+  ```
+
+## Start the server
 
 ```sh
-chmod +x routebench
 ./routebench serve
 ```
 
-Keep `quota.json.key` private and preserve it across restarts. Replace `VPS_IP` in the printed command with your public IPv4 address, then share the command through a trusted channel.
+The server prints its public key fingerprint at startup. Allow trusted clients to reach port **8443** over both TCP and UDP. A single test can transfer several GiB.
 
-Allow TCP and UDP on port **8443** only from intended clients. Anyone who can reach the server can start a test and consume several GiB.
+The server stores its private key in `quota.json.key` by default. Keep it secret. Deleting it changes the fingerprint on the next start.
 
-## On the client
+## Run a test
 
-On macOS or Linux, run the command from the server operator:
+On Linux or macOS, replace `VPS_IP` and `FINGERPRINT` with the server's public IPv4 address and fingerprint:
 
 ```sh
 curl -fsSL https://github.com/AbyssSkb/RouteBench/releases/download/v0.2.0/routebench.sh | sh -s -- VPS_IP FINGERPRINT
 ```
 
-The launcher verifies the temporary binary against its embedded SHA-256 hash and removes it on exit. The fingerprint authenticates the server. Omit it only for a publicly trusted certificate or a release built with a pin for that endpoint.
+The script downloads a temporary binary, verifies its SHA-256 hash, and removes it after the test.
 
-Already have the binary? Use `./routebench run -fingerprint FINGERPRINT VPS_IP`. See `./routebench method` for measurement details. Redact IP addresses before sharing reports.
+If you built or downloaded the same version on your device, run it directly:
 
-## Build
+```sh
+./routebench run -fingerprint FINGERPRINT VPS_IP
+```
 
-Go 1.25+: `go build -o routebench ./cmd/routebench`. Use matching versions on both ends. To build launchers and binaries for all platforms, run `sh scripts/build.sh HTTPS_RELEASE_URL dist`. Optionally set `ROUTEBENCH_PINS` to a comma-separated list of public `IPv4:port=SHA256` pairs.
+See `./routebench help` for options and `./routebench method` for measurement details.
 
 [MIT License](LICENSE)
