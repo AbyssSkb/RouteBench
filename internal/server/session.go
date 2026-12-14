@@ -23,8 +23,10 @@ import (
 // Each admission owns fresh state. No test can replay another session's slots.
 type session struct {
 	protocol.Session
-	udp  udp.State
-	bulk throughput.State
+	udp         udp.State
+	bulk        throughput.State
+	idle        *time.Timer
+	lastRequest time.Time
 }
 
 type gate struct {
@@ -36,6 +38,8 @@ type gate struct {
 	inflight int
 	account  *account
 	monitor  *platform.Monitor
+	requests bucket
+	starts   bucket
 }
 
 func (g *gate) currentLocked() *session {
@@ -45,6 +49,28 @@ func (g *gate) currentLocked() *session {
 	return nil
 }
 func (g *gate) current() *session { g.mu.Lock(); defer g.mu.Unlock(); return g.currentLocked() }
+
+const idleTimeout = 90 * time.Second
+
+// The initial TCP phase opens raw sockets without HTTP requests. Allow that
+// phase to finish before applying the normal control-plane idle deadline.
+func (g *gate) watchIdle(a *session, cancel context.CancelFunc) {
+	initial := time.Duration(a.Plan.Handshakes)*a.Plan.Interval + 30*time.Second
+	a.lastRequest = time.Now()
+	a.idle = time.AfterFunc(max(idleTimeout, initial), func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if g.currentLocked() != a {
+			return
+		}
+		if remaining := idleTimeout - time.Since(a.lastRequest); remaining > 0 {
+			a.idle.Reset(remaining)
+			return
+		}
+		cancel()
+	})
+}
+
 func (g *gate) admit(parent context.Context, ip string) (protocol.Envelope, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -71,7 +97,9 @@ func (g *gate) admit(parent context.Context, ip string) (protocol.Envelope, erro
 	g.active = a
 	g.cancel = cancel
 	g.account = account
+	g.watchIdle(a, cancel)
 	context.AfterFunc(ctx, func() {
+		a.idle.Stop()
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		if g.active == a {
@@ -87,6 +115,10 @@ func (g *gate) admit(parent context.Context, ip string) (protocol.Envelope, erro
 func (g *gate) handler(ctx context.Context) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
+		if !g.requests.allow(time.Second/128, 256) {
+			http.Error(w, "request rate exceeded", http.StatusTooManyRequests)
+			return
+		}
 		ip, _, err := net.SplitHostPort(r.RemoteAddr)
 		if err != nil || r.TLS == nil || r.TLS.Version != tls.VersionTLS13 {
 			http.Error(w, "TLS 1.3 required", 400)
@@ -95,6 +127,10 @@ func (g *gate) handler(ctx context.Context) http.Handler {
 		if r.URL.Path == "/start" {
 			if r.Method != "POST" || r.Header.Get("RouteBench") != protocol.Name || r.ProtoMajor != 2 {
 				http.Error(w, "protocol mismatch", 400)
+				return
+			}
+			if !g.starts.allow(5*time.Second, 4) {
+				http.Error(w, "too many test starts", http.StatusTooManyRequests)
 				return
 			}
 			env, err := g.admit(ctx, ip)
@@ -130,6 +166,7 @@ func (g *gate) handler(ctx context.Context) http.Handler {
 			http.Error(w, "session expired or limited", 429)
 			return
 		}
+		a.lastRequest = time.Now()
 		g.inflight++
 		g.mu.Unlock()
 		defer func() { g.mu.Lock(); g.inflight--; g.mu.Unlock() }()
