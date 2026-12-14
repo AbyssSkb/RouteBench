@@ -1,0 +1,56 @@
+#!/bin/sh
+set -eu
+
+routebench() {
+    base='@base@'
+    case ${1:-} in
+        [0-9]*)
+            case $# in
+                1) set -- run "$1" ;;
+                2) [ -n "$2" ] || exit 2; set -- run -fingerprint "$2" "$1" ;;
+                *) echo 'Usage: IP[:PORT] [FINGERPRINT]' >&2; exit 2 ;;
+            esac ;;
+    esac
+    os=$(uname -s)
+    arch=$(uname -m)
+    case $os in
+        Darwin) os=darwin ;;
+        Linux)  os=linux ;;
+        *) echo "Unsupported OS: $os" >&2; exit 1 ;;
+    esac
+    case $arch in
+        x86_64|amd64) arch=amd64 ;;
+        aarch64|arm64) arch=arm64 ;;
+        *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
+    esac
+    case $os-$arch in
+        darwin-amd64) expected='@darwin-amd64@' ;;
+        darwin-arm64) expected='@darwin-arm64@' ;;
+        linux-amd64)  expected='@linux-amd64@' ;;
+        linux-arm64)  expected='@linux-arm64@' ;;
+    esac
+
+    root=${TMPDIR:-/tmp}
+    case $root in /*) ;; *) root=$PWD/$root ;; esac
+    tmp=$(mktemp -d "$root/routebench.XXXXXXXX")
+    trap 'rm -rf "$tmp"' EXIT
+    trap 'exit 1' HUP INT TERM
+    exe=$tmp/routebench
+    printf 'RouteBench · Downloading and verifying %s/%s\n' "$os" "$arch" >&2
+    if [ -t 2 ]; then meter='-fSL#'; else meter=-fsSL; fi
+    curl -q "$meter" --globoff --proto '=https' --proto-redir '=https' \
+        --connect-timeout 15 --max-time 180 -o "$exe" "$base/routebench-$os-$arch"
+    if command -v sha256sum >/dev/null 2>&1; then
+        sum=$(sha256sum < "$exe")
+    else
+        sum=$(shasum -a 256 < "$exe")
+    fi
+    if [ "${sum%% *}" != "$expected" ]; then
+        echo 'RouteBench SHA-256 mismatch' >&2
+        exit 1
+    fi
+    chmod 700 "$exe"
+    "$exe" "$@"
+}
+
+routebench "$@"

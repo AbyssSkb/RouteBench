@@ -1,0 +1,89 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+)
+
+// A reply arriving after the stage belongs to the stage in which it was sent.
+type echoPoint struct {
+	Sent     time.Time
+	Duration time.Duration
+}
+type loadPeriod struct {
+	Stage      string
+	Start, End time.Time
+}
+
+func (c *client) measureLoaded(ctx context.Context) (result, error) {
+	var windows []loadPeriod
+	var points []echoPoint
+	var mu sync.Mutex
+	c.onLoad = func(name string, a, b time.Time) {
+		mu.Lock()
+		defer mu.Unlock()
+		windows = append(windows, loadPeriod{name, a, b})
+	}
+	defer func() { c.onLoad = nil }()
+	probes, stop := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		done <- c.loadEcho(probes, func(t time.Time, d time.Duration) {
+			mu.Lock()
+			defer mu.Unlock()
+			points = append(points, echoPoint{t, d})
+		})
+	}()
+	r, err := c.measureBulk(ctx)
+	stop()
+	probeErr := <-done
+	if probeErr != nil && probeErr != context.Canceled {
+		if errors.Is(probeErr, errSessionRejected) {
+			return r, probeErr
+		}
+		r.Warnings = append(r.Warnings, fmt.Sprintf("UDP load probe: %v", probeErr))
+		if r.Failure == "" {
+			r.Failure = "UDP load probes incomplete"
+		}
+	}
+	if r.Metrics == nil {
+		r.Metrics = map[string]float64{}
+	}
+	for _, w := range windows {
+		if _, valid := r.Metrics[w.Stage+".load.attempts"]; !valid {
+			continue
+		}
+		base := w.Stage + ".load_udp."
+		var latency []float64
+		var sent int
+		for _, pt := range points {
+			if pt.Sent.Before(w.Start) || !pt.Sent.Before(w.End) {
+				continue
+			}
+			sent++
+			if pt.Duration > 0 {
+				latency = append(latency, milliseconds(pt.Duration))
+			}
+		}
+		if sent == 0 {
+			r.Warnings = append(r.Warnings, "no UDP load samples: "+w.Stage)
+			continue
+		}
+		r.Metrics[base+"sent"] = float64(sent)
+		r.Metrics[base+"loss_pct"] = float64(sent-len(latency)) * 100 / float64(sent)
+		if len(latency) > 0 {
+			slices.Sort(latency)
+			r.Metrics[base+"p95_ms"] = latency[(len(latency)*95-1)/100]
+		}
+	}
+	r.Raw = struct {
+		Transfer any
+		Periods  []loadPeriod
+		Echo     []echoPoint
+	}{r.Raw, windows, points}
+	return r, err
+}

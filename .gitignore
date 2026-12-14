@@ -1,0 +1,26 @@
+# Local builds and release output
+/bin/
+/dist/
+/routebench
+/routebench.exe
+*.test
+*.out
+
+# Measurements, generated launchers and service state
+/reports/
+/.routebench-*
+/test
+*.json
+*.log
+*.pcap
+*.pcapng
+
+# Local credentials and configuration
+.env
+.env.*
+*.pem
+*.crt
+*.key
+*.p12
+*.pfx
+.DS_Store

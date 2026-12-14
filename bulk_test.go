@@ -1,0 +1,74 @@
+package main
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"net"
+	"testing"
+	"time"
+)
+
+func TestBulkRejectsReplayAndSkippedStages(t *testing.T) {
+	var b bulkState
+	if b.claim(-1, 0) || b.claim(1, 0) || b.claim(0, -1) || b.claim(0, 1) {
+		t.Fatal("accepted invalid or out-of-order stream")
+	}
+	if !b.claim(0, 0) || b.claim(0, 0) || b.claim(1, 0) {
+		t.Fatal("stream replay or overlapping stages")
+	}
+	b.finish(1)
+	if b.claim(0, 0) || !b.claim(1, 0) {
+		t.Fatal("completed stage was not sealed")
+	}
+}
+
+func TestBulkTruncatedPayloadAndQuota(t *testing.T) {
+	p := plan{Warmup: time.Second, Window: time.Second, Bin: time.Second}
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	var reserved int64
+	input := bytes.NewReader([]byte{0, 1, 2, 3})
+	rx, err := bulkReceive(conn, input, time.Now(), p, func(n int64) bool { reserved += n; return true })
+	if !errors.Is(err, io.EOF) || reserved != bulkBlock || rx.Bytes != 3 {
+		t.Fatalf("truncated upload: err=%v reserved=%d received=%d", err, reserved, rx.Bytes)
+	}
+	input.Reset([]byte{0, 1, 2, 3})
+	_, err = bulkReceive(conn, input, time.Now(), p, func(int64) bool { return false })
+	if err == nil || input.Len() != 3 {
+		t.Fatal("received unreserved upload payload")
+	}
+}
+
+func TestBulkGoodputCombinesSimultaneousBins(t *testing.T) {
+	// Two streams stall in alternate bins. Aggregate service is steady until
+	// their shared stall; the zero bin belongs in the lower tail and mean.
+	streams := []bulkStream{
+		{Rx: bulkRx{Bins: []int64{125000, 0, 125000, 0}}, Tx: bulkTx{TCP: &bulkCounters{SentBytes: 500, RetransBytes: 10}}},
+		{Rx: bulkRx{Bins: []int64{0, 125000, 0, 0}}, Tx: bulkTx{TCP: &bulkCounters{SentBytes: 1500, RetransBytes: 10}}},
+	}
+	r := newResult()
+	bulkRates(&r, "load", streams, time.Second)
+	for key, want := range map[string]float64{"mean_mbps": .75, "p10_mbps": 0, "p50_mbps": 1, "p90_mbps": 1, "tcp_retrans_bytes_pct": 1} {
+		if v, ok := r.Metrics["load."+key]; !ok || v != want {
+			t.Errorf("%s = %v, want %v", key, v, want)
+		}
+	}
+	streams[1].Tx.TCP = nil
+	r = newResult()
+	bulkRates(&r, "load", streams, time.Second)
+	if _, ok := r.Metrics["load.tcp_retrans_bytes_pct"]; ok || len(r.Warnings) == 0 {
+		t.Fatal("partial retransmission counters reported as complete")
+	}
+}
+
+func TestBulkRecoveryRequiresConsecutiveSuccesses(t *testing.T) {
+	probes := []attempt{{ElapsedMS: 5}, {OffsetMS: 500, ElapsedMS: 5}, {OffsetMS: 1000, Failure: "timeout"}, {OffsetMS: 1500, ElapsedMS: 4}, {OffsetMS: 2000, ElapsedMS: 4}, {OffsetMS: 2500, ElapsedMS: 5}}
+	if _, ok := bulkRecovery(probes[:5], 5); ok {
+		t.Fatal("premature recovery after a timeout")
+	}
+	if ms, ok := bulkRecovery(probes, 5); !ok || ms != 2505 {
+		t.Fatalf("recovery = %v, %v", ms, ok)
+	}
+}
