@@ -12,29 +12,11 @@ import (
 	"time"
 
 	"github.com/AbyssSkb/RouteBench/internal/benchmark"
-	"github.com/AbyssSkb/RouteBench/internal/identity"
 	"github.com/AbyssSkb/RouteBench/internal/platform"
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
 )
 
-// Set by the release build, never by an unauthenticated server response.
-var releasePins string
-
-func endpointPin(target, supplied string) (string, error) {
-	for entry := range strings.SplitSeq(releasePins, ",") {
-		addr, pin, ok := strings.Cut(entry, "=")
-		if !ok || addr != target {
-			continue
-		}
-		if supplied != "" && !strings.EqualFold(supplied, pin) {
-			return "", errors.New("fingerprint conflicts with the trusted release pin")
-		}
-		return pin, nil
-	}
-	return supplied, nil
-}
-
-func New(ctx context.Context, target string, roots *x509.CertPool, p protocol.Plan, pin, iface, trusted string) (*benchmark.Client, error) {
+func New(ctx context.Context, target string, roots *x509.CertPool, p protocol.Plan, pin, iface string) (*benchmark.Client, error) {
 	if !strings.Contains(target, ":") {
 		target = net.JoinHostPort(target, protocol.DefaultPort)
 	}
@@ -64,18 +46,12 @@ func New(ctx context.Context, target string, roots *x509.CertPool, p protocol.Pl
 		return nil, errors.New("expected an IPv4 address")
 	}
 	addr := net.JoinHostPort(ip.String(), port)
-	cfg := &tls.Config{ServerName: host, RootCAs: roots, MinVersion: tls.VersionTLS13}
-	trusted, err = endpointPin(target, trusted)
-	if err != nil {
-		return nil, err
-	}
-	if trusted != "" {
-		if roots != nil {
-			return nil, errors.New("choose either a trusted fingerprint or a CA, not both")
-		}
-		if err := identity.PinServer(cfg, trusted); err != nil {
-			return nil, err
-		}
+	cfg := &tls.Config{
+		ServerName: host,
+		RootCAs:    roots,
+		MinVersion: tls.VersionTLS13,
+		// Default servers use self-signed certificates. Only -ca opts into authentication.
+		InsecureSkipVerify: roots == nil,
 	}
 	d := &net.Dialer{Timeout: 5 * time.Second}
 	if iface != "" {

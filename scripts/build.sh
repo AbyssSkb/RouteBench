@@ -20,23 +20,6 @@ if ! printf '%s\n' "$base" | grep -Eq '^https://([a-zA-Z0-9][a-zA-Z0-9.-]*|\[[0-
     exit 2
 fi
 
-# Optional public IPv4:port=SPKI_SHA256 pairs, baked into the trusted binaries.
-pins=${ROUTEBENCH_PINS:-}
-if [ -n "$pins" ]; then
-    if ! printf '%s\n' "$pins" | awk -F, '
-        NR != 1 {exit 1}
-        {for (i=1; i<=NF; i++) {
-            if (split($i,p,"=")!=2 || length(p[2])!=64 || p[2]~/[^0-9a-fA-F]/ || seen[p[1]]++) exit 1
-            if (split(p[1],a,":")!=2 || a[2]!~/^[1-9][0-9]*$/ || a[2]>65535) exit 1
-            if (split(a[1],ip,/[.]/)!=4) exit 1
-            for (j=1; j<=4; j++) if (ip[j]!~/^(0|[1-9][0-9]*)$/ || ip[j]>255) exit 1
-        }}
-    '; then
-        echo 'invalid ROUTEBENCH_PINS: expected distinct IPv4:port=SHA256 pairs separated by commas' >&2
-        exit 2
-    fi
-fi
-
 case $2 in
     /*) out=$2 ;;
     *)  out=$PWD/$2 ;;
@@ -73,7 +56,7 @@ for os in darwin linux windows; do
         name=routebench-$target
         if [ "$os" = windows ]; then name=$name.exe; fi
         GOOS=$os GOARCH=$arch go build -mod=readonly -trimpath -buildvcs=false \
-            -pgo=off -ldflags="-s -w -buildid= -X $module/internal/server.releaseBase=$base -X $module/internal/client.releasePins=$pins" \
+            -pgo=off -ldflags="-s -w -buildid= -X $module/internal/server.releaseBase=$base" \
             -o "$stage/$name" ./cmd/routebench
         digest "$stage/$name"
         printf 's|@%s@|%s|g\n' "$target" "$hash" >> "$stage/pins.sed"

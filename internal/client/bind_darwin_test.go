@@ -13,13 +13,13 @@ func TestPinnedRoute(t *testing.T) {
 	serverClient, _ := localPair(t, scaledPlan(), 32<<20)
 	_, port, _ := net.SplitHostPort(serverClient.Addr)
 	roots := serverClient.TLS.RootCAs
-	if _, err := New(t.Context(), "example.com:"+port, roots, scaledPlan(), "127.0.0.1", "missing-interface", ""); err == nil {
+	if _, err := New(t.Context(), "example.com:"+port, roots, scaledPlan(), "127.0.0.1", "missing-interface"); err == nil {
 		t.Fatal("missing interface silently accepted")
 	}
-	if _, err := New(t.Context(), "example.com:"+port, roots, scaledPlan(), "invalid", "lo0", ""); err == nil {
+	if _, err := New(t.Context(), "example.com:"+port, roots, scaledPlan(), "invalid", "lo0"); err == nil {
 		t.Fatal("invalid address silently accepted")
 	}
-	c, err := New(t.Context(), "example.com:"+port, roots, scaledPlan(), "127.0.0.1", "lo0", "")
+	c, err := New(t.Context(), "example.com:"+port, roots, scaledPlan(), "127.0.0.1", "lo0")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +39,7 @@ func TestPinnedRoute(t *testing.T) {
 	if err := c.Control(t.Context(), "/end", &end); err != nil {
 		t.Fatal(err)
 	}
-	wrong, err := New(t.Context(), "invalid.example:"+port, roots, scaledPlan(), "127.0.0.1", "lo0", "")
+	wrong, err := New(t.Context(), "invalid.example:"+port, roots, scaledPlan(), "127.0.0.1", "lo0")
 	if err != nil {
 		t.Fatal(err)
 	}

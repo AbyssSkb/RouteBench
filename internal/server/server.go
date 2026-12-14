@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -85,27 +84,21 @@ func Serve(ctx context.Context, addr, cert, key string, p Policy) error {
 	if err != nil {
 		return fmt.Errorf("server identity: %w", err)
 	}
-	leaf, err := x509.ParseCertificate(certPair.Certificate[0])
-	if err != nil {
-		return err
-	}
 	s := &Server{Plan: protocol.Standard, UDP: u}
 	cfg := &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{certPair}}
 	srv := &http.Server{Handler: Routes(ctx, s, p), TLSConfig: cfg, ReadHeaderTimeout: 6 * time.Second, ReadTimeout: 100 * time.Second, WriteTimeout: 100 * time.Second, IdleTimeout: 35 * time.Second, MaxHeaderBytes: 16384, ErrorLog: log.New(io.Discard, "", 0)}
 	stop := context.AfterFunc(ctx, func() { srv.Close() })
 	defer stop()
 	fmt.Fprintln(os.Stderr, "RouteBench", protocol.Version, protocol.Name, "TLS TCP + UDP", a)
-	fp := identity.Fingerprint(leaf)
-	fmt.Fprintln(os.Stderr, "Public key SHA-256:", fp)
 	host := a.IP.String()
 	if a.IP.IsUnspecified() {
 		host = "VPS_IP"
 	}
 	target := net.JoinHostPort(host, strconv.Itoa(a.Port))
 	if releaseBase != "" {
-		fmt.Fprintf(os.Stderr, "Client: curl -fsSL '%s/routebench.sh' | sh -s -- %s %s\n", releaseBase, target, fp)
+		fmt.Fprintf(os.Stderr, "Client: curl -fsSL '%s/routebench.sh' | sh -s -- %s\n", releaseBase, target)
 	} else {
-		fmt.Fprintf(os.Stderr, "Client: routebench run -fingerprint %s %s\n", fp, target)
+		fmt.Fprintf(os.Stderr, "Client: routebench run %s\n", target)
 	}
 	err = srv.ServeTLS(l, "", "")
 	if errors.Is(err, http.ErrServerClosed) {

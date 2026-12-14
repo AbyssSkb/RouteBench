@@ -63,14 +63,11 @@ func testPair(t *testing.T, p protocol.Plan, limit int64, autoTLS bool) (*benchm
 		}
 	})
 	var roots *x509.CertPool
-	var fp string
-	if autoTLS {
-		fp = identity.Fingerprint(srv.Certificate())
-	} else {
+	if !autoTLS {
 		roots = x509.NewCertPool()
 		roots.AddCert(srv.Certificate())
 	}
-	c, err := New(ctx, addr.String(), roots, p, "", "", fp)
+	c, err := New(ctx, addr.String(), roots, p, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

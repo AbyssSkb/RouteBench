@@ -1,14 +1,11 @@
 package identity
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/hex"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -87,32 +84,6 @@ func ServerCertificate(cert, key, state string) (tls.Certificate, error) {
 		return tls.Certificate{}, err
 	}
 	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: priv}, nil
-}
-
-func Fingerprint(leaf *x509.Certificate) string {
-	return fmt.Sprintf("%x", sha256.Sum256(leaf.RawSubjectPublicKeyInfo))
-}
-
-func PinServer(cfg *tls.Config, pin string) error {
-	want, err := hex.DecodeString(pin)
-	if err != nil || len(want) != sha256.Size {
-		return errors.New("expected a 64-digit hexadecimal SHA-256 public key fingerprint")
-	}
-	// A pinned public key replaces DNS/CA authentication, not TLS proof of
-	// possession. Check the leaf's validity and server usage on every handshake.
-	cfg.InsecureSkipVerify = true
-	cfg.VerifyConnection = func(cs tls.ConnectionState) error {
-		leaf := cs.PeerCertificates[0]
-		got := sha256.Sum256(leaf.RawSubjectPublicKeyInfo)
-		if !bytes.Equal(got[:], want) {
-			return errors.New("RouteBench server fingerprint mismatch")
-		}
-		roots := x509.NewCertPool()
-		roots.AddCert(leaf)
-		_, err := leaf.Verify(x509.VerifyOptions{Roots: roots})
-		return err
-	}
-	return nil
 }
 
 func ReadRoots(path string) (*x509.CertPool, error) {

@@ -5,11 +5,8 @@ routebench() {
     base='@base@'
     case ${1:-} in
         [0-9]*)
-            case $# in
-                1) set -- run "$1" ;;
-                2) [ -n "$2" ] || exit 2; set -- run -fingerprint "$2" "$1" ;;
-                *) echo 'Usage: IP[:PORT] [FINGERPRINT]' >&2; exit 2 ;;
-            esac ;;
+            [ "$#" -eq 1 ] || { echo 'Usage: IP[:PORT]' >&2; exit 2; }
+            set -- run "$1" ;;
     esac
     os=$(uname -s)
     arch=$(uname -m)

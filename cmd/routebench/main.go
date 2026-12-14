@@ -22,10 +22,10 @@ import (
 
 const usage = `RouteBench ` + protocol.Version + ` — fixed IPv4 network benchmark (not a speed score)
   routebench serve [-listen :8443] [-state quota.json] [-cert chain.pem -key key.pem] [-run-gib 8] [-day-gib 32]
-  routebench run [-fingerprint SHA256 | -ca ca.pem] [-out report.json] [-ip IPv4] [-interface NAME (macOS)] HOST[:PORT]
+  routebench run [-ca ca.pem] [-out report.json] [-ip IPv4] [-interface NAME (macOS)] HOST[:PORT]
   routebench version | method
 Use an IPv4 address or hostname. The default port is 8443 (TCP and UDP).
-Automatic TLS stores a private key next to the ledger. Share only its public key fingerprint.
+TLS does not verify server identity by default. Use -ca to verify the certificate and hostname.
 One session can transfer several GiB. Use a dedicated endpoint without CDN, proxy or VPN.
 Use -out - for JSON on stdout. Reports contain endpoint addresses and network metadata.`
 
@@ -65,8 +65,7 @@ func execute(ctx context.Context, args []string) error {
 		}
 		return server.Serve(ctx, *addr, *cert, *key, server.Policy{File: *state, PerRun: *per << 30, Daily: *day << 30})
 	case "run":
-		ca := f.String("ca", "", "trust only this CA PEM instead of system roots")
-		fp := f.String("fingerprint", "", "trusted server public key SHA-256 (hex)")
+		ca := f.String("ca", "", "verify the server using this CA PEM")
 		pin := f.String("ip", "", "pin destination IPv4 while retaining the TLS hostname")
 		iface := f.String("interface", "", "bind all probes to an interface (macOS)")
 		out := f.String("out", "", "new report path (default UTC timestamp)")
@@ -83,7 +82,7 @@ func execute(ctx context.Context, args []string) error {
 		target := f.Arg(0)
 		resolving := progress.Start(os.Stderr)
 		resolving.Begin("Preparing connection to "+target, 0)
-		c, e := client.New(ctx, target, roots, protocol.Standard, *pin, *iface, *fp)
+		c, e := client.New(ctx, target, roots, protocol.Standard, *pin, *iface)
 		resolving.Close()
 		if e != nil {
 			return e

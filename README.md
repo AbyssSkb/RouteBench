@@ -21,25 +21,25 @@ Choose one of the following:
 ./routebench serve
 ```
 
-The server prints its public key fingerprint at startup. Allow trusted clients to reach port **8443** over both TCP and UDP. A single test can transfer several GiB.
-
-The server stores its private key in `quota.json.key` by default. Keep it secret. Deleting it changes the fingerprint on the next start.
+Allow trusted clients to reach port **8443** over both TCP and UDP. A single test can transfer several GiB.
 
 ## Run a test
 
-On Linux or macOS, replace `VPS_IP` and `FINGERPRINT` with the server's public IPv4 address and fingerprint:
+On Linux or macOS, replace `VPS_IP` with your VPS's public IPv4 address:
 
 ```sh
-curl -fsSL https://github.com/AbyssSkb/RouteBench/releases/latest/download/routebench.sh | sh -s -- VPS_IP FINGERPRINT
+curl -fsSL https://github.com/AbyssSkb/RouteBench/releases/latest/download/routebench.sh | sh -s -- VPS_IP
 ```
 
-The script downloads a temporary binary, verifies its SHA-256 hash, and removes it after the test.
+The script verifies the downloaded binary's SHA-256 hash and removes the binary after the test. For older servers, use the version-specific command printed at startup.
 
 If you built or downloaded the same version on your device, run it directly:
 
 ```sh
-./routebench run -fingerprint FINGERPRINT VPS_IP
+./routebench run VPS_IP
 ```
+
+By default, TLS encrypts the connection but does not verify the server's identity. To verify a CA-signed server certificate, use `./routebench run -ca ca.pem HOST`.
 
 See `./routebench help` for options and `./routebench method` for measurement details.
 

@@ -39,18 +39,9 @@ do
     fi
 done
 
-hash=$(printf '%064d' 1)
-for pins in "127.0.0.1:0=$hash" "256.0.0.1:443=$hash" "127.0.0.1:443=short" \
-    "127.0.0.1:443=$hash,127.0.0.1:443=$hash" "127.0.0.1:443=$hash -X foo=bar"
-do
-    code=0
-    ROUTEBENCH_PINS=$pins sh "$builder" https://example.org/dist /dev/null 2>/dev/null || code=$?
-    [ "$code" -eq 2 ] || exit 1
-done
-
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/routebench-test.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
-ROUTEBENCH_PINS="192.0.2.1:8443=$hash" sh "$builder" https://downloads.example.org/v1 "$tmp"
+sh "$builder" https://downloads.example.org/v1 "$tmp"
 sh "$short" "$tmp" 192.0.2.1:8443 > "$tmp/single"
 sh -n "$tmp/single"
 printf '\n' >> "$tmp/routebench.sh"
