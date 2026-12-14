@@ -30,7 +30,7 @@ The server stores its private key in `quota.json.key` by default. Keep it secret
 On Linux or macOS, replace `VPS_IP` and `FINGERPRINT` with the server's public IPv4 address and fingerprint:
 
 ```sh
-curl -fsSL https://github.com/AbyssSkb/RouteBench/releases/download/v0.2.0/routebench.sh | sh -s -- VPS_IP FINGERPRINT
+curl -fsSL https://github.com/AbyssSkb/RouteBench/releases/latest/download/routebench.sh | sh -s -- VPS_IP FINGERPRINT
 ```
 
 The script downloads a temporary binary, verifies its SHA-256 hash, and removes it after the test.
