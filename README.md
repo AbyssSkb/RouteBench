@@ -29,6 +29,6 @@ Already have the binary? Use `./routebench run -fingerprint FINGERPRINT VPS_IP`.
 
 ## Build
 
-Go 1.25+: `go build -o routebench .` Use matching versions on both ends. To build launchers and binaries for all platforms, run `sh release/build.sh HTTPS_RELEASE_URL dist`. Optionally set `ROUTEBENCH_PINS` to a comma-separated list of public `IPv4:port=SHA256` pairs.
+Go 1.25+: `go build -o routebench ./cmd/routebench`. Use matching versions on both ends. To build launchers and binaries for all platforms, run `sh scripts/build.sh HTTPS_RELEASE_URL dist`. Optionally set `ROUTEBENCH_PINS` to a comma-separated list of public `IPv4:port=SHA256` pairs.
 
 [MIT License](LICENSE)
