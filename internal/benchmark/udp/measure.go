@@ -32,11 +32,18 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 		}
 		c.Progress.Begin(fmt.Sprintf("[2/4] %s · %s sample window", label, spec.duration), 0)
 		sample, err := measureStage(ctx, c, i, addr)
+		sample.ClientBuffers.report(&r, "client")
+		sample.ServerBuffers.report(&r, "server")
 		if err != nil {
-			return r, fmt.Errorf("UDP stage %d: %w", i, err)
+			// Retain socket diagnostics, not unverified observations.
+			sample.Failure = err.Error()
+			sample.udpObservations = nil
 		}
 		samples = append(samples, sample)
 		r.Raw = samples
+		if err != nil {
+			return r, fmt.Errorf("UDP stage %d: %w", i, err)
+		}
 		if spec.rate == 0 {
 			prefix := fmt.Sprintf("idle.%d.", spec.size)
 			up, _, err := recordStream(&r, prefix+"up.", spec, sample.Up, sample.UpReceipts, sample.ServerDrops)

@@ -64,9 +64,15 @@ func udpChallenge(conn *net.UDPConn, id [16]byte) (string, uint32, error) {
 
 type udpSample struct {
 	PayloadBytes, TargetMbps, PlannedPackets int
-	Up, Down                                 udpTx
-	UpReceipts, DownReceipts, EchoReceipts   []udpEvent `json:",omitempty"`
-	ServerDrops, ClientDrops                 udpDrops
+	ClientBuffers, ServerBuffers             *udpBuffers `json:",omitempty"`
+	Failure                                  string      `json:",omitempty"`
+	*udpObservations
+}
+
+type udpObservations struct {
+	Up, Down                               udpTx
+	UpReceipts, DownReceipts, EchoReceipts []udpEvent `json:",omitempty"`
+	ServerDrops, ClientDrops               udpDrops
 }
 
 func (sample *udpSample) receive(conn *net.UDPConn, spec udpSpec, id [16]byte, origin time.Time) error {
@@ -142,14 +148,11 @@ func measureStage(parent context.Context, c *benchmark.Client, index int, addr *
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	var id [16]byte
+	sample.ClientBuffers = configureBuffers(conn, spec.down, spec.up)
+	sample.udpObservations = &udpObservations{}
 	var counters *udpDrops
 	if spec.down {
-		_ = conn.SetReadBuffer(4 << 20)
 		counters = &sample.ClientDrops
-	}
-	if spec.up {
-		// Keep the kernel default if the OS rejects the requested size.
-		_ = conn.SetWriteBuffer(256 << 10)
 	}
 	proof, err := bind(ctx, c, index, conn, &id, counters)
 	if err != nil {
@@ -193,6 +196,7 @@ func measureStage(parent context.Context, c *benchmark.Client, index int, addr *
 	if err = json.NewDecoder(io.LimitReader(body, 16<<20)).Decode(&data); err != nil {
 		return sample, err
 	}
+	sample.ServerBuffers = data.Buffers
 	sample.Down = data.Down
 	sample.UpReceipts = data.Up
 	if spec.up {

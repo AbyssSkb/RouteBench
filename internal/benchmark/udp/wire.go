@@ -84,9 +84,10 @@ func (d *udpDrops) sample(count uint32) {
 }
 
 type udpServerData struct {
-	Down  udpTx
-	Up    []udpEvent
-	Drops udpDrops
+	Buffers *udpBuffers `json:",omitempty"`
+	Down    udpTx
+	Up      []udpEvent
+	Drops   udpDrops
 }
 
 type udpTrial struct {
@@ -95,6 +96,8 @@ type udpTrial struct {
 	attempts       int
 	peer           netip.AddrPort
 	expires, start time.Time
+	cancel         context.CancelFunc
+	done           chan struct{}
 	finished       bool
 	load           bool
 	echoed         []bool
@@ -106,6 +109,9 @@ func udpDecode(b []byte, elapsed time.Duration) udpEvent {
 	return udpEvent{int(binary.BigEndian.Uint32(b[17:])), int64(binary.BigEndian.Uint64(b[21:])), elapsed.Nanoseconds()}
 }
 
+// Schedule against an absolute monotonic timeline. A delayed wakeup can batch
+// packets, but a long stall must not cause an unlimited catch-up burst. A
+// skipped load slot never acquires a sequence number and is not network loss.
 func udpSend(ctx context.Context, spec udpSpec, id [16]byte, kind byte, origin time.Time, write func([]byte) error) (udpTx, error) {
 	tx := udpTx{SentNS: make([]int64, 0, spec.n)}
 	b := make([]byte, spec.size)

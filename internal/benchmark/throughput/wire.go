@@ -29,7 +29,8 @@ var bulkStages = [...]struct {
 
 const (
 	bulkSetup   = 10 * time.Second
-	bulkDrain   = 10 * time.Second
+	drainIdle   = 10 * time.Second
+	drainLimit  = 30 * time.Second
 	bulkBlock   = (64 << 10) - 1 // frame including tag fills four full TLS records
 	bulkUpgrade = "routebench-bulk/1"
 )
@@ -89,8 +90,9 @@ func bulkExpect(r io.Reader, want byte) error {
 // the server charge a complete fixed block *before* processing its payload.
 // The final marker and its acknowledgement cover all data including drain.
 type bulkTx struct {
-	Bytes int64
-	TCP   *platform.TCPCounters `json:",omitempty"`
+	Bytes         int64
+	TCP           *platform.TCPCounters `json:",omitempty"`
+	CounterSpanNS int64                 `json:",omitempty"`
 }
 type bulkRx struct {
 	Bytes          int64
@@ -101,6 +103,7 @@ type bulkRx struct {
 func bulkSend(conn net.Conn, r io.Reader, end time.Time, take func(int64) bool) (bulkTx, error) {
 	var tx bulkTx
 	block := make([]byte, 1+bulkBlock)
+	started := time.Now()
 	before := platform.TCPInfo(conn)
 	for time.Now().Before(end) {
 		if take != nil && !take(bulkBlock) {
@@ -118,11 +121,21 @@ func bulkSend(conn net.Conn, r io.Reader, end time.Time, take func(int64) bool) 
 		return tx, err
 	}
 	tx.TCP = platform.TCPDelta(before, platform.TCPInfo(conn))
+	if tx.TCP != nil {
+		tx.CounterSpanNS = time.Since(started).Nanoseconds()
+	}
 	return tx, nil
 }
 
 func bulkReceive(conn net.Conn, r io.Reader, epoch time.Time, p protocol.Plan, take func(int64) bool) (bulkRx, error) {
 	rx := bulkRx{Bins: make([]int64, p.Window/p.Bin)}
+	// Only the receiver can observe queued payload arriving after the window.
+	// Renew its read deadline on progress, never the measurement window itself.
+	windowEnd := p.Warmup + p.Window
+	drainCapped := false
+	if err := conn.SetReadDeadline(epoch.Add(windowEnd + drainIdle)); err != nil {
+		return rx, err
+	}
 	buf := make([]byte, bulkBlock)
 	var head [1]byte
 	for {
@@ -144,6 +157,13 @@ func bulkReceive(conn net.Conn, r io.Reader, epoch time.Time, p protocol.Plan, t
 				return rx, err
 			}
 			elapsed := time.Since(epoch)
+			if elapsed >= windowEnd && !drainCapped {
+				deadline := min(elapsed+drainIdle, windowEnd+drainLimit)
+				if err := conn.SetReadDeadline(epoch.Add(deadline)); err != nil {
+					return rx, err
+				}
+				drainCapped = deadline == windowEnd+drainLimit
+			}
 			if rx.Bytes == 0 {
 				rx.FirstNS = int64(elapsed)
 			}
@@ -163,13 +183,44 @@ func bulkReceive(conn net.Conn, r io.Reader, epoch time.Time, p protocol.Plan, t
 }
 
 type bulkStream struct {
-	AckNS int64
-	Tx    bulkTx
-	Rx    bulkRx
+	AckNS        int64
+	Tx           bulkTx
+	Rx           bulkRx
+	Verified     bool
+	FailurePhase string `json:",omitempty"`
+	Failure      string `json:",omitempty"`
+	Timeout      bool   `json:",omitempty"`
 }
 
-func (s *bulkStream) run(conn net.Conn, epoch time.Time, p protocol.Plan, down bool) error {
-	if err := conn.SetDeadline(epoch.Add(p.Warmup + p.Window + bulkDrain)); err != nil {
+func (s *bulkStream) fail(phase string, err error) error {
+	s.FailurePhase = phase
+	s.Failure = err.Error()
+	var netErr net.Error
+	s.Timeout = errors.As(err, &netErr) && netErr.Timeout()
+	return fmt.Errorf("%s: %w", phase, err)
+}
+
+func (s *bulkStream) run(conn net.Conn, epoch time.Time, p protocol.Plan, down bool) (err error) {
+	phase := "barrier"
+	defer func() {
+		if err == nil {
+			s.Verified = true
+			return
+		}
+		if phase == "transfer" {
+			elapsed := time.Since(epoch)
+			switch {
+			case elapsed < p.Warmup:
+				phase = "warmup"
+			case elapsed < p.Warmup+p.Window:
+				phase = "measurement"
+			default:
+				phase = "drain"
+			}
+		}
+		err = s.fail(phase, err)
+	}()
+	if err := conn.SetDeadline(epoch.Add(p.Warmup + p.Window + drainLimit)); err != nil {
 		return err
 	}
 	if _, err := conn.Write([]byte{'G'}); err != nil {
@@ -184,10 +235,11 @@ func (s *bulkStream) run(conn net.Conn, epoch time.Time, p protocol.Plan, down b
 		return errors.New("bulk barrier missed warmup")
 	}
 	dec := json.NewDecoder(io.LimitReader(conn, 64<<10))
-	var err error
+	phase = "transfer"
 	if down {
 		s.Rx, err = bulkReceive(conn, conn, epoch, p, nil)
 		if err == nil {
+			phase = "summary"
 			err = dec.Decode(&s.Tx)
 		}
 	} else {
@@ -195,12 +247,14 @@ func (s *bulkStream) run(conn net.Conn, epoch time.Time, p protocol.Plan, down b
 		// guarantees coverage of the complete receiver window without clock sync.
 		s.Tx, err = bulkSend(conn, conn, ack.Add(p.Warmup+p.Window), nil)
 		if err == nil {
+			phase = "summary"
 			err = dec.Decode(&s.Rx)
 		}
 	}
 	if err != nil {
 		return err
 	}
+	phase = "validation"
 	if s.Tx.Bytes <= 0 || s.Tx.Bytes != s.Rx.Bytes || len(s.Rx.Bins) != int(p.Window/p.Bin) {
 		return errors.New("bulk payload accounting mismatch")
 	}

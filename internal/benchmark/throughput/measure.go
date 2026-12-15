@@ -24,8 +24,9 @@ type bulkTrial struct {
 	Failure          string `json:",omitempty"`
 }
 type bulkReport struct {
-	Idle   []tcp.Attempt
-	Stages map[string]*bulkTrial
+	RetransmissionWindow string
+	Idle                 []tcp.Attempt
+	Stages               map[string]*bulkTrial
 }
 
 func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(string, time.Time, time.Time)) (report.Result, error) {
@@ -34,7 +35,10 @@ func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(stri
 	if p.Warmup <= 0 || p.Window <= 0 || p.Bin <= 0 || p.Window%p.Bin != 0 {
 		return r, errors.New("invalid bulk timing")
 	}
-	raw := &bulkReport{Stages: make(map[string]*bulkTrial)}
+	raw := &bulkReport{
+		Stages:               make(map[string]*bulkTrial),
+		RetransmissionWindow: "sender: first write through final payload acknowledgement, including warmup and drain",
+	}
 	r.Raw = raw
 	c.Progress.Begin("[3/4] Throughput · idle latency baseline", 0)
 	raw.Idle = probes(ctx, c, time.Now(), min(10*time.Second, p.Window))
@@ -47,7 +51,9 @@ func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(stri
 		trial := &bulkTrial{Down: make([]bulkStream, spec.down), Up: make([]bulkStream, spec.up)}
 		raw.Stages[spec.name] = trial
 		c.Progress.Begin(fmt.Sprintf("[3/4] %s · %s warm-up + %s measurement", names[i], p.Warmup, p.Window), 0)
-		if err := runStage(ctx, c, i, trial, onLoad); err != nil {
+		err := runStage(ctx, c, i, trial, onLoad)
+		trial.recordRates(&r, spec.name, p.Bin)
+		if err != nil {
 			trial.Failure = err.Error()
 			if ctx.Err() != nil || errors.Is(err, protocol.ErrSessionRejected) {
 				return r, err
@@ -84,14 +90,6 @@ func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(stri
 				r.Warnings = append(r.Warnings, spec.name+": recovery not observed in post-load probes")
 			}
 		}
-		if spec.up > 0 && spec.down > 0 {
-			bulkRates(&r, spec.name+".down", trial.Down, p.Bin)
-			bulkRates(&r, spec.name+".up", trial.Up, p.Bin)
-		} else if spec.down > 0 {
-			bulkRates(&r, spec.name, trial.Down, p.Bin)
-		} else {
-			bulkRates(&r, spec.name, trial.Up, p.Bin)
-		}
 		rate := progress.Metric(r.Metrics, spec.name+".mean_mbps", " Mbps")
 		if spec.down > 0 && spec.up > 0 {
 			rate = "↓ " + progress.Metric(r.Metrics, spec.name+".down.mean_mbps", " Mbps") + " ↑ " + progress.Metric(r.Metrics, spec.name+".up.mean_mbps", " Mbps")
@@ -107,11 +105,47 @@ func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(stri
 		if four := m[dir+"4.mean_mbps"]; four > 0 {
 			m[dir+".single_vs_four_pct"] = 100 * single / four
 		}
-		if duplex, ok := m["duplex."+dir+".mean_mbps"]; ok {
+		if duplex, ok := m["duplex."+dir+".mean_mbps"]; ok && raw.Stages["duplex"].Failure == "" {
 			m["duplex."+dir+".drop_vs_single_pct"] = 100 * (1 - duplex/single)
 		}
 	}
 	return r, nil
+}
+
+func (t *bulkTrial) stream(slot int) *bulkStream {
+	if slot < len(t.Down) {
+		return &t.Down[slot]
+	}
+	return &t.Up[slot-len(t.Down)]
+}
+
+// A missing stream invalidates the aggregate, not its verified siblings.
+func (t *bulkTrial) recordRates(r *report.Result, name string, bin time.Duration) {
+	down, up := name, name
+	if len(t.Down) > 0 && len(t.Up) > 0 {
+		down, up = name+".down", name+".up"
+	}
+	verifiedRates(r, down, t.Down, bin)
+	verifiedRates(r, up, t.Up, bin)
+}
+
+func verifiedRates(r *report.Result, name string, streams []bulkStream, bin time.Duration) {
+	if len(streams) == 0 {
+		return
+	}
+	complete := true
+	for i := range streams {
+		complete = complete && streams[i].Verified
+	}
+	if complete {
+		bulkRates(r, name, streams, bin)
+		return
+	}
+	for i := range streams {
+		if streams[i].Verified {
+			bulkRates(r, fmt.Sprintf("%s.stream.%d", name, i), streams[i:i+1], bin)
+		}
+	}
 }
 
 func runStage(parent context.Context, c *benchmark.Client, stage int, trial *bulkTrial, onLoad func(string, time.Time, time.Time)) error {
@@ -124,7 +158,7 @@ func runStage(parent context.Context, c *benchmark.Client, stage int, trial *bul
 		workers.Go(func() {
 			conn, err := OpenStream(ctx, c, stage, i)
 			if err != nil {
-				cancel(fmt.Errorf("stream %d setup: %w", i, err))
+				cancel(fmt.Errorf("stream %d: %w", i, trial.stream(i).fail("setup", err)))
 				return
 			}
 			conns[i] = conn
@@ -143,20 +177,16 @@ func runStage(parent context.Context, c *benchmark.Client, stage int, trial *bul
 	epoch := time.Now()
 	start := epoch.Add(p.Warmup)
 	end := start.Add(p.Window)
+	// Setup needs every slot for the barrier. Once started, let each stream
+	// finish independently unless the entire session is cancelled.
+	failures := make([]error, len(conns))
 	for i, conn := range conns {
 		workers.Go(func() {
 			defer conn.Close()
 			stop := context.AfterFunc(ctx, func() { conn.NetConn().Close() })
 			defer stop()
-			var stream *bulkStream
-			down := i < spec.down
-			if down {
-				stream = &trial.Down[i]
-			} else {
-				stream = &trial.Up[i-spec.down]
-			}
-			if err := stream.run(conn, epoch, p, down); err != nil {
-				cancel(fmt.Errorf("stream %d: %w", i, err))
+			if err := trial.stream(i).run(conn, epoch, p, i < spec.down); err != nil {
+				failures[i] = fmt.Errorf("stream %d: %w", i, err)
 			}
 		})
 	}
@@ -165,7 +195,10 @@ func runStage(parent context.Context, c *benchmark.Client, stage int, trial *bul
 	onLoad(spec.name, start, end)
 	workers.Wait()
 	quiet := time.Now()
-	trial.DrainMS = report.Milliseconds(quiet.Sub(end))
+	trial.DrainMS = max(0, report.Milliseconds(quiet.Sub(end)))
+	if err := errors.Join(failures...); err != nil {
+		cancel(err)
+	}
 	if ctx.Err() == nil {
 		c.Progress.Begin("[3/4] "+spec.name+" · measuring recovery time", 0)
 		trial.Recovery = probes(ctx, c, quiet, min(5*time.Second, p.Window))

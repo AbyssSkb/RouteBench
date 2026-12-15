@@ -26,16 +26,16 @@ type State struct {
 
 type server struct {
 	udp     *net.UDPConn
+	buffers *udpBuffers
 	current func() *State
 }
 
 func Register(ctx context.Context, mux *http.ServeMux, conn *net.UDPConn, current func() *State) {
-	s := &server{udp: conn, current: current}
+	s := &server{udp: conn, current: current, buffers: configureBuffers(conn, true, false)}
 	mux.HandleFunc("/udp/open", s.udpOpen)
 	mux.HandleFunc("/udp/run", s.udpRun)
 	mux.HandleFunc("/udp/result", s.udpResult)
 	drops := platform.EnableUDPDrops(s.udp)
-	_ = s.udp.SetReadBuffer(4 << 20)
 	go func() {
 		var b [udpPayload + 1]byte
 		var oob [64]byte
@@ -149,13 +149,34 @@ func (s *server) udpOpen(w http.ResponseWriter, r *http.Request) {
 	u.mu.Lock()
 	// A congested upload may skip its remaining steps, never repeat them.
 	skipSteps := index == udpFirstDown && u.next > udpFirstUp && u.next < udpFirstDown
-	skipToLoad := index == udpStages && u.next > udpFirstDown && u.next < udpStages
-	if u.trial != nil || (index != u.next && !skipSteps && !skipToLoad) {
+	nextStage := u.trial == nil && (index == u.next || skipSteps)
+	// Opening the independent load probe abandons all remaining measurements,
+	// including an incomplete first stage. Reserve it before releasing the lock
+	// so no concurrent open can replay a stage or replace this probe.
+	load := index == udpStages && u.next <= udpStages
+	if !nextStage && !load {
 		u.mu.Unlock()
 		http.Error(w, "out-of-order UDP stage", 409)
 		return
 	}
-	t := &udpTrial{expires: time.Now().Add(5 * time.Second), load: index == udpStages}
+	u.next = index + 1
+	if old := u.trial; old != nil && old.cancel != nil {
+		u.trial = nil
+		old.cancel()
+		// Interrupt a blocked socket write as well as the pacing timer.
+		_ = s.udp.SetWriteDeadline(time.Now())
+		u.mu.Unlock()
+		select {
+		case <-old.done:
+		case <-r.Context().Done():
+			return
+		case <-time.After(time.Second):
+			http.Error(w, "previous UDP sender did not stop", http.StatusServiceUnavailable)
+			return
+		}
+		u.mu.Lock()
+	}
+	t := &udpTrial{expires: time.Now().Add(5 * time.Second), load: load}
 	if t.load {
 		t.spec = udpSpec{size: 64, n: udpLoadCount, duration: udpLoadCount * udpLoadTick, up: true}
 	} else {
@@ -163,7 +184,6 @@ func (s *server) udpOpen(w http.ResponseWriter, r *http.Request) {
 	}
 	rand.Read(t.id[:])
 	rand.Read(t.challenge[:])
-	u.next = index + 1
 	u.trial = t
 	u.mu.Unlock()
 	w.Header().Set("Content-Type", "application/octet-stream")
@@ -178,9 +198,16 @@ func (s *server) udpRun(w http.ResponseWriter, r *http.Request) {
 	u := a
 	u.mu.Lock()
 	t := u.trial
-	if t == nil || !t.start.IsZero() || t.attempts == 0 || time.Now().After(t.expires) || r.Header.Get("X-UDP-Proof") != hex.EncodeToString(t.challenge[:]) {
+	if t == nil || !t.start.IsZero() || t.attempts == 0 || r.Header.Get("X-UDP-Proof") != hex.EncodeToString(t.challenge[:]) {
 		u.mu.Unlock()
 		http.Error(w, "invalid UDP proof", 403)
+		return
+	}
+	if time.Now().After(t.expires) {
+		// A late challenge response is a stage failure, not a revoked session.
+		u.trial = nil
+		u.mu.Unlock()
+		http.Error(w, "expired UDP challenge", http.StatusConflict)
 		return
 	}
 	spec := t.spec
@@ -193,39 +220,63 @@ func (s *server) udpRun(w http.ResponseWriter, r *http.Request) {
 	t.start = time.Now()
 	t.expires = t.start.Add(spec.duration + 15*time.Second)
 	u.mu.Unlock()
-	ctx, cancel := context.WithDeadline(r.Context(), t.expires)
-	defer cancel()
-	stop := context.AfterFunc(a.Context, cancel)
-	defer stop()
 	// Headers start the independent client sender; the response body is a
 	// completion marker, not an estimate of how long the peer took to send.
 	w.Header().Set("Content-Type", "application/octet-stream")
-	if http.NewResponseController(w).Flush() != nil {
-		return
-	}
+	err := http.NewResponseController(w).Flush()
 	var sent udpTx
-	if spec.down {
-		if s.udp.SetWriteDeadline(t.expires) != nil {
-			return
-		}
-		defer s.udp.SetWriteDeadline(time.Time{})
-		var err error
-		sent, err = udpSend(ctx, spec, t.id, udpDown, t.start, func(b []byte) error {
-			if !a.Take(int64(len(b))) {
-				return errors.New("UDP budget exhausted")
-			}
-			_, err := s.udp.WriteToUDPAddrPort(b, t.peer)
-			return err
-		})
-		if err != nil {
-			return
-		}
+	if err == nil && spec.down {
+		sent, err = s.sendDown(r.Context(), a, t)
 	}
 	u.mu.Lock()
+	if u.trial != t {
+		u.mu.Unlock()
+		return
+	}
+	if err != nil {
+		u.trial = nil
+		u.mu.Unlock()
+		return
+	}
 	t.data.Down = sent
 	t.finished = true
 	u.mu.Unlock()
 	_, _ = w.Write([]byte("ok"))
+}
+
+func (s *server) sendDown(parent context.Context, a *State, t *udpTrial) (udpTx, error) {
+	a.mu.Lock()
+	// An open can supersede this trial while the HTTP flush is blocked.
+	if a.trial != t {
+		a.mu.Unlock()
+		return udpTx{}, context.Canceled
+	}
+	if err := s.udp.SetWriteDeadline(t.expires); err != nil {
+		a.mu.Unlock()
+		return udpTx{}, err
+	}
+	ctx, cancel := context.WithDeadline(parent, t.expires)
+	stop := context.AfterFunc(a.Context, cancel)
+	t.cancel, t.done = cancel, make(chan struct{})
+	a.mu.Unlock()
+
+	sent, err := udpSend(ctx, t.spec, t.id, udpDown, t.start, func(b []byte) error {
+		if !a.Take(int64(len(b))) {
+			return errors.New("UDP budget exhausted")
+		}
+		_, err := s.udp.WriteToUDPAddrPort(b, t.peer)
+		return err
+	})
+	stop()
+	cancel()
+
+	// The deadline is socket-wide. Restore it before admitting a successor.
+	a.mu.Lock()
+	_ = s.udp.SetWriteDeadline(time.Time{})
+	t.cancel = nil
+	close(t.done)
+	a.mu.Unlock()
+	return sent, err
 }
 
 func (s *server) udpResult(w http.ResponseWriter, r *http.Request) {
@@ -248,9 +299,6 @@ func (s *server) udpResult(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
+	t.data.Buffers = s.buffers
 	_ = json.NewEncoder(w).Encode(t.data)
 }
-
-// Schedule against an absolute monotonic timeline. A delayed wakeup can batch
-// packets, but a long stall must not cause an unlimited catch-up burst. A
-// skipped load slot never acquires a sequence number and is not network loss.

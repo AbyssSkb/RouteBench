@@ -142,7 +142,7 @@ func Register(mux *http.ServeMux, current func() *State) {
 			return
 		}
 		defer conn.Close()
-		stop := context.AfterFunc(sess.Context, func() { conn.SetDeadline(time.Now()) })
+		stop := context.AfterFunc(sess.Context, func() { conn.Close() })
 		defer stop()
 		setup, cancel := context.WithTimeout(sess.Context, bulkSetup)
 		defer cancel()
@@ -163,7 +163,7 @@ func Register(mux *http.ServeMux, current func() *State) {
 			return
 		}
 		p := sess.Plan
-		if conn.SetDeadline(epoch.Add(p.Warmup+p.Window+bulkDrain)) != nil || sess.Context.Err() != nil {
+		if conn.SetDeadline(epoch.Add(p.Warmup+p.Window+drainLimit)) != nil || sess.Context.Err() != nil {
 			return
 		}
 		if _, err = conn.Write([]byte{'A'}); err != nil {

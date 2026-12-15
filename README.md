@@ -41,6 +41,8 @@ If you already have the binary on your device, run it directly:
 
 By default, TLS encrypts the connection but does not verify the server's identity. To verify a CA-signed server certificate, use `./routebench run -ca ca.pem HOST`.
 
+A partial report keeps verified streams and omits incomplete multi-stream totals. Throughput excludes warm-up and drain; TCP retransmission counters include both.
+
 See `./routebench help` for options and `./routebench method` for measurement details.
 
 [MIT License](LICENSE)
