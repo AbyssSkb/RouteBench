@@ -106,14 +106,14 @@ func (a *State) udpReceive(b []byte, peer netip.AddrPort, now time.Time, drops b
 		b[16] = udpEcho
 		return true
 	}
-	if len(t.data.Up) >= 2*t.spec.n {
+	if len(t.data.UploadReceipts) >= 2*t.spec.n {
 		t.overflow = true
 		return false
 	}
 	if !a.Take(int64(len(b))) {
 		return false
 	}
-	t.data.Up = append(t.data.Up, event)
+	t.data.UploadReceipts = append(t.data.UploadReceipts, event)
 	t.data.Drops.sample(count)
 	if t.echoed == nil || event.Seq%udpEchoEvery != 0 || t.echoed[event.Seq] || !a.Take(int64(len(b))) {
 		return false
@@ -215,7 +215,7 @@ func (s *server) udpRun(w http.ResponseWriter, r *http.Request) {
 		t.echoed = make([]bool, spec.n)
 	}
 	if spec.up && !t.load {
-		t.data.Up = make([]udpEvent, 0, spec.n)
+		t.data.UploadReceipts = make([]udpEvent, 0, spec.n)
 	}
 	t.start = time.Now()
 	t.expires = t.start.Add(spec.duration + 15*time.Second)
@@ -238,7 +238,7 @@ func (s *server) udpRun(w http.ResponseWriter, r *http.Request) {
 		u.mu.Unlock()
 		return
 	}
-	t.data.Down = sent
+	t.data.Download = sent
 	t.finished = true
 	u.mu.Unlock()
 	_, _ = w.Write([]byte("ok"))

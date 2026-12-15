@@ -21,21 +21,24 @@ import (
 )
 
 type webSample struct {
-	ID, Bytes            int
-	Received             int64
-	Status               int
-	Connections          int
-	Reused               bool
-	TCPMS, TLSMS, TTFBMS float64 `json:",omitempty"`
-	ElapsedMS            float64
-	Failure              string `json:",omitempty"`
+	ID          int     `json:"id"`
+	Bytes       int     `json:"bytes"`
+	Received    int64   `json:"received_bytes"`
+	Status      int     `json:"status"`
+	Connections int     `json:"connections"`
+	Reused      bool    `json:"reused"`
+	TCPMS       float64 `json:"tcp_ms,omitempty"`
+	TLSMS       float64 `json:"tls_ms,omitempty"`
+	TTFBMS      float64 `json:"ttfb_ms,omitempty"`
+	ElapsedMS   float64 `json:"elapsed_ms"`
+	Failure     string  `json:"failure,omitempty"`
 }
 
 type webRun struct {
-	Cold       []webSample
-	Reuse      *webSample  `json:",omitempty"`
-	Parallel   []webSample `json:",omitempty"`
-	ParallelMS float64     `json:",omitempty"`
+	Cold       []webSample `json:"cold"`
+	Reuse      *webSample  `json:"reuse,omitempty"`
+	Parallel   []webSample `json:"parallel,omitempty"`
+	ParallelMS float64     `json:"parallel_ms,omitempty"`
 }
 
 // A transport may open exactly one socket. Neither reconnection after GOAWAY

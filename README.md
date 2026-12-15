@@ -21,7 +21,7 @@ Choose one of the following:
 ./routebench serve
 ```
 
-Allow trusted clients to reach port **8443** over both TCP and UDP. A single test can transfer several GiB.
+Allow trusted clients to reach port **8443** over both TCP and UDP. Use the same release on both ends. A single test can transfer several GiB.
 
 ## Run a test
 
@@ -41,7 +41,15 @@ If you already have the binary on your device, run it directly:
 
 By default, TLS encrypts the connection but does not verify the server's identity. To verify a CA-signed server certificate, use `./routebench run -ca ca.pem HOST`.
 
-A partial report keeps verified streams and omits incomplete multi-stream totals. Throughput excludes warm-up and drain; TCP retransmission counters include both.
+## Results
+
+The terminal shows live progress, then summarizes TCP, UDP, throughput, performance under load, and HTTPS. Diagnostics appear only for warnings or errors. The JSON report separates `metrics`, `samples`, `environment`, and `diagnostics`. For example, to read single-stream download speed in Mbps:
+
+```sh
+./routebench run -out - VPS_IP | jq '.metrics.throughput.download.single.mean_mbps'
+```
+
+Progress and the summary go to stderr. Missing metrics are unavailable, not zero. Partial runs keep verified streams but omit incomplete totals. Throughput excludes warm-up and drain; TCP retransmission counters include both.
 
 See `./routebench help` for options and `./routebench method` for measurement details.
 

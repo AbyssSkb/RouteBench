@@ -54,20 +54,21 @@ func (spec udpSpec) echoes() int {
 }
 
 type udpEvent struct {
-	Seq                int
-	SentNS, ReceivedNS int64
+	Seq        int   `json:"seq"`
+	SentNS     int64 `json:"sent_ns"`
+	ReceivedNS int64 `json:"received_ns"`
 }
 
 type udpTx struct {
-	BufferErrors int `json:",omitempty"`
-	SentNS       []int64
-	DurationNS   int64
+	BufferErrors int     `json:"buffer_errors,omitempty"`
+	SentNS       []int64 `json:"sent_ns"`
+	DurationNS   int64   `json:"duration_ns"`
 }
 
 // Counters are per socket. Linux reports cumulative overflow through the last
 // delivered datagram, not drops after that datagram or earlier in the stack.
 type udpDrops struct {
-	Observed *uint32 `json:",omitempty"`
+	Observed *uint32 `json:"observed,omitempty"`
 	baseline uint32
 }
 
@@ -84,10 +85,10 @@ func (d *udpDrops) sample(count uint32) {
 }
 
 type udpServerData struct {
-	Buffers *udpBuffers `json:",omitempty"`
-	Down    udpTx
-	Up      []udpEvent
-	Drops   udpDrops
+	Buffers        *udpBuffers `json:"buffers,omitempty"`
+	Download       udpTx       `json:"download"`
+	UploadReceipts []udpEvent  `json:"upload_receipts"`
+	Drops          udpDrops    `json:"drops"`
 }
 
 type udpTrial struct {

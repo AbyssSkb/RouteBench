@@ -16,22 +16,24 @@ import (
 
 // A reply arriving after the stage belongs to the stage in which it was sent.
 type echoPoint struct {
-	Sent     time.Time
-	Duration time.Duration
+	Sent     time.Time     `json:"sent"`
+	Duration time.Duration `json:"duration_ns"`
 }
 type loadPeriod struct {
-	Stage      string
-	Start, End time.Time
+	Stage string    `json:"stage"`
+	Start time.Time `json:"start"`
+	End   time.Time `json:"end"`
+	label string
 }
 
 func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 	var windows []loadPeriod
 	var points []echoPoint
 	var mu sync.Mutex
-	onLoad := func(name string, a, b time.Time) {
+	onLoad := func(period loadPeriod) {
 		mu.Lock()
 		defer mu.Unlock()
-		windows = append(windows, loadPeriod{name, a, b})
+		windows = append(windows, period)
 	}
 
 	probes, stop := context.WithCancel(ctx)
@@ -59,10 +61,10 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 		r.Metrics = map[string]float64{}
 	}
 	for _, w := range windows {
-		if _, valid := r.Metrics[w.Stage+".load.attempts"]; !valid {
+		if _, valid := r.Metrics[w.Stage+".loaded_tcp.attempts"]; !valid {
 			continue
 		}
-		base := w.Stage + ".load_udp."
+		base := w.Stage + ".loaded_udp."
 		var latency []float64
 		var sent int
 		for _, pt := range points {
@@ -75,7 +77,7 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 			}
 		}
 		if sent == 0 {
-			r.Warnings = append(r.Warnings, "no UDP load samples: "+w.Stage)
+			r.Warnings = append(r.Warnings, w.label+": no UDP load samples")
 			continue
 		}
 		r.Metrics[base+"sent"] = float64(sent)
@@ -86,9 +88,9 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 		}
 	}
 	r.Raw = struct {
-		Transfer any
-		Periods  []loadPeriod
-		Echo     []echoPoint
+		Transfer any          `json:"transfer"`
+		Periods  []loadPeriod `json:"periods"`
+		Echo     []echoPoint  `json:"echo"`
 	}{r.Raw, windows, points}
 	return r, err
 }

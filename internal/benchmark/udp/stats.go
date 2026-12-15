@@ -137,14 +137,14 @@ func udpAnalyze(spec udpSpec, tx udpTx, arrivals []udpEvent) (udpStreamStats, er
 	return x, nil
 }
 
-func recordStream(r *report.Result, prefix string, spec udpSpec, tx udpTx, rx []udpEvent, drops udpDrops) (udpStreamStats, bool, error) {
+func recordStream(r *report.Result, prefix, label string, spec udpSpec, tx udpTx, rx []udpEvent, drops udpDrops) (udpStreamStats, bool, error) {
 	if tx.BufferErrors > 0 {
 		r.Metrics[prefix+"buffer_errors"] = float64(tx.BufferErrors)
-		r.Warnings = append(r.Warnings, fmt.Sprintf("%ssender buffer exhausted %d times; unsent slots excluded from loss", prefix, tx.BufferErrors))
+		r.Warnings = append(r.Warnings, fmt.Sprintf("%s: sender buffer exhausted %d times; unsent slots excluded from loss", label, tx.BufferErrors))
 		if len(tx.SentNS) == 0 && len(rx) == 0 {
 			r.Metrics[prefix+"sent"] = 0
 			r.Metrics[prefix+"unsent"] = float64(spec.n)
-			return udpStreamStats{}, true, errors.New(prefix + "no UDP sends succeeded; loss unavailable")
+			return udpStreamStats{}, true, errors.New(label + ": no UDP sends succeeded; loss unavailable")
 		}
 	}
 	x, err := udpAnalyze(spec, tx, rx)
@@ -172,16 +172,16 @@ func recordStream(r *report.Result, prefix string, spec udpSpec, tx udpTx, rx []
 	m[prefix+"sender_shortfall_pct"] = max(0, 100*(1-sentRate/target))
 	limited := sentRate < .95*target || tx.BufferErrors > 0
 	if sentRate < .95*target {
-		r.Warnings = append(r.Warnings, prefix+"sender below 95% of target")
+		r.Warnings = append(r.Warnings, label+": sender below 95% of target")
 	}
 	if spec.rate == 0 && time.Duration(x.txGap) > 2*spec.duration/time.Duration(spec.n) {
-		r.Warnings = append(r.Warnings, prefix+"sender gap exceeded two scheduled intervals")
+		r.Warnings = append(r.Warnings, label+": sender gap exceeded two scheduled intervals")
 	}
 	if drops.Observed != nil {
 		m[prefix+"observed_socket_drops"] = float64(*drops.Observed)
 		if *drops.Observed > 0 {
 			limited = true
-			r.Warnings = append(r.Warnings, prefix+"receiver socket overflow; loss includes local drops")
+			r.Warnings = append(r.Warnings, label+": receiver socket overflow; loss includes local drops")
 		}
 	}
 	return x, limited, nil

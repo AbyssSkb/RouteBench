@@ -112,10 +112,3 @@ func (p *Progress) Note(format string, args ...any) {
 	p.clear()
 	fmt.Fprintln(p.out, fmt.Sprintf(format, args...))
 }
-
-func Metric(m map[string]float64, key, unit string) string {
-	if x, ok := m[key]; ok {
-		return fmt.Sprintf("%.2f%s", x, unit)
-	}
-	return "N/A"
-}

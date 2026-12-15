@@ -8,8 +8,10 @@ import (
 // Sender kernel counters span the entire framed transfer (including warmup,
 // TLS and drain), not just the application goodput bins.
 type TCPCounters struct {
-	SentBytes, RetransBytes       uint64
-	DataSegments, RetransSegments uint32
+	SentBytes       uint64 `json:"sent_bytes"`
+	RetransBytes    uint64 `json:"retransmitted_bytes"`
+	DataSegments    uint32 `json:"data_segments"`
+	RetransSegments uint32 `json:"retransmitted_segments"`
 }
 
 func TCPInfo(conn net.Conn) *TCPCounters {

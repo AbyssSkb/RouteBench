@@ -6,7 +6,6 @@ import (
 	"net"
 
 	"github.com/AbyssSkb/RouteBench/internal/benchmark"
-	"github.com/AbyssSkb/RouteBench/internal/progress"
 	"github.com/AbyssSkb/RouteBench/internal/report"
 )
 
@@ -22,13 +21,15 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 	var attempts int
 	for i := 0; i < udpStages; i++ {
 		spec := udpStage(c.Plan, i)
-		label := fmt.Sprintf("UDP bidirectional · %d B", spec.size)
-		if spec.rate > 0 {
-			way := "upload"
+		var label, direction string
+		if spec.rate == 0 {
+			label = fmt.Sprintf("UDP bidirectional · %d B", spec.size)
+		} else {
+			direction = "upload"
 			if spec.down {
-				way = "download"
+				direction = "download"
 			}
-			label = fmt.Sprintf("UDP %s %d Mbps", way, spec.rate)
+			label = fmt.Sprintf("UDP %s %d Mbps", direction, spec.rate)
 		}
 		c.Progress.Begin(fmt.Sprintf("[2/4] %s · %s sample window", label, spec.duration), 0)
 		sample, err := measureStage(ctx, c, i, addr)
@@ -45,44 +46,41 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 			return r, fmt.Errorf("UDP stage %d: %w", i, err)
 		}
 		if spec.rate == 0 {
-			prefix := fmt.Sprintf("idle.%d.", spec.size)
-			up, _, err := recordStream(&r, prefix+"up.", spec, sample.Up, sample.UpReceipts, sample.ServerDrops)
+			prefix := fmt.Sprintf("baseline.%d.", spec.size)
+			up, _, err := recordStream(&r, prefix+"upload.", fmt.Sprintf("UDP upload %d B", spec.size), spec, sample.Upload, sample.UploadReceipts, sample.ServerDrops)
 			if err != nil {
 				return r, err
 			}
-			down, _, err := recordStream(&r, prefix+"down.", spec, sample.Down, sample.DownReceipts, sample.ClientDrops)
+			down, _, err := recordStream(&r, prefix+"download.", fmt.Sprintf("UDP download %d B", spec.size), spec, sample.Download, sample.DownloadReceipts, sample.ClientDrops)
 			if err != nil {
 				return r, err
 			}
-			c.Progress.Note("%s  upload loss %.2f%% · download loss %.2f%%", label, up.loss(), down.loss())
 			upTotal.add(up.udpCounts)
 			downTotal.add(down.udpCounts)
-			times, err := udpRTTs(sample.Up.SentNS, up.first, sample.EchoReceipts)
+			times, err := udpRTTs(sample.Upload.SentNS, up.first, sample.EchoReceipts)
 			if err != nil {
 				return r, err
 			}
-			echoes := (len(sample.Up.SentNS) + udpEchoEvery - 1) / udpEchoEvery
+			echoes := (len(sample.Upload.SentNS) + udpEchoEvery - 1) / udpEchoEvery
 			udpReportRTT(r.Metrics, prefix, echoes, times)
 			allRTT = append(allRTT, times...)
 			attempts += echoes
 			if i == udpFirstUp-1 {
-				upTotal.report(r.Metrics, "idle.up.")
-				downTotal.report(r.Metrics, "idle.down.")
-				udpReportRTT(r.Metrics, "idle.", attempts, allRTT)
+				upTotal.report(r.Metrics, "baseline.upload.")
+				downTotal.report(r.Metrics, "baseline.download.")
+				udpReportRTT(r.Metrics, "baseline.", attempts, allRTT)
 			}
 			continue
 		}
-		direction := "up"
-		tx, rx, drops := sample.Up, sample.UpReceipts, sample.ServerDrops
+		tx, rx, drops := sample.Upload, sample.UploadReceipts, sample.ServerDrops
 		if spec.down {
-			direction = "down"
-			tx, rx, drops = sample.Down, sample.DownReceipts, sample.ClientDrops
+			tx, rx, drops = sample.Download, sample.DownloadReceipts, sample.ClientDrops
 		}
 		prefix := "steps." + direction + "."
-		x, limited, err := recordStream(&r, fmt.Sprintf("%s%d.", prefix, spec.rate), spec, tx, rx, drops)
+		step := fmt.Sprintf("%s%d.", prefix, spec.rate)
+		x, limited, err := recordStream(&r, step, label, spec, tx, rx, drops)
 		if len(tx.SentNS) == 0 && tx.BufferErrors > 0 && len(rx) == 0 {
-			r.Failure = fmt.Sprintf("UDP %s %d Mbps: local sender unable to send any packets", direction, spec.rate)
-			c.Progress.Note("%s  send buffer full · loss N/A", label)
+			r.Failure = label + ": local sender unable to send any packets"
 			if spec.down {
 				break
 			}
@@ -92,11 +90,10 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 		if err != nil {
 			return r, err
 		}
-		c.Progress.Note("%s  received %s · loss %.2f%%", label, progress.Metric(r.Metrics, fmt.Sprintf("%s%d.received_mbps", prefix, spec.rate), " Mbps"), x.loss())
 		if !limited && x.loss() <= 5 {
-			r.Metrics[prefix+"max_5pct_mbps"] = float64(spec.rate)
+			r.Metrics[prefix+"highest_tested_rate_at_5pct_loss_mbps"] = float64(spec.rate)
 			if x.loss() <= 1 {
-				r.Metrics[prefix+"max_1pct_mbps"] = float64(spec.rate)
+				r.Metrics[prefix+"highest_tested_rate_at_1pct_loss_mbps"] = float64(spec.rate)
 			}
 			continue
 		}

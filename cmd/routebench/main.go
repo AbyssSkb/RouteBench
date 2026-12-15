@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -98,16 +97,16 @@ func execute(ctx context.Context, args []string) error {
 			}
 		}
 		r, problem := client.Run(ctx, c, os.Stderr)
-		err := json.NewEncoder(dst).Encode(r)
+		err := r.WriteJSON(dst)
 		if dst != os.Stdout {
 			if closeErr := dst.Close(); closeErr != nil {
 				err = errors.Join(err, closeErr)
 			}
-			if err == nil {
-				fmt.Fprintln(os.Stderr, "Report:", *out)
-			}
 		}
 		report.Render(os.Stderr, r)
+		if err == nil && dst != os.Stdout {
+			fmt.Fprintln(os.Stderr, "Report:", *out)
+		}
 		return errors.Join(problem, err)
 	default:
 		return errors.New(usage)

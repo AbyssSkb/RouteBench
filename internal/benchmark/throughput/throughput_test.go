@@ -51,21 +51,26 @@ func TestBulkGoodputCombinesSimultaneousBins(t *testing.T) {
 	// Two streams stall in alternate bins. Aggregate service is steady until
 	// their shared stall; the zero bin belongs in the lower tail and mean.
 	streams := []bulkStream{
-		{Rx: bulkRx{Bins: []int64{125000, 0, 125000, 0}}, Tx: bulkTx{TCP: &platform.TCPCounters{SentBytes: 500, RetransBytes: 10}}},
-		{Rx: bulkRx{Bins: []int64{0, 125000, 0, 0}}, Tx: bulkTx{TCP: &platform.TCPCounters{SentBytes: 1500, RetransBytes: 10}}},
+		{Rx: bulkRx{Bins: []int64{125000, 0, 125000, 0}}, Tx: bulkTx{TCP: &platform.TCPCounters{SentBytes: 500, RetransBytes: 10, DataSegments: 10, RetransSegments: 1}}},
+		{Rx: bulkRx{Bins: []int64{0, 125000, 0, 0}}, Tx: bulkTx{TCP: &platform.TCPCounters{SentBytes: 1500, RetransBytes: 10, DataSegments: 40, RetransSegments: 1}}},
 	}
 	r := report.NewResult()
-	bulkRates(&r, "load", streams, time.Second)
-	for key, want := range map[string]float64{"mean_mbps": .75, "p10_mbps": 0, "p50_mbps": 1, "p90_mbps": 1, "tcp_retrans_bytes_pct": 1} {
-		if v, ok := r.Metrics["load."+key]; !ok || v != want {
+	bulkRates(&r, "download.parallel", "Four-stream download", streams, time.Second)
+	for key, want := range map[string]float64{
+		"mean_mbps": .75, "p10_mbps": 0, "p50_mbps": 1, "p90_mbps": 1,
+		"tcp_retransmitted_bytes_pct": 1, "tcp_retransmitted_segments_pct": 4,
+	} {
+		if v, ok := r.Metrics["download.parallel."+key]; !ok || v != want {
 			t.Errorf("%s = %v, want %v", key, v, want)
 		}
 	}
 	streams[1].Tx.TCP = nil
 	r = report.NewResult()
-	bulkRates(&r, "load", streams, time.Second)
-	if _, ok := r.Metrics["load.tcp_retrans_bytes_pct"]; ok || len(r.Warnings) == 0 {
-		t.Fatal("partial retransmission counters reported as complete")
+	bulkRates(&r, "download.parallel", "Four-stream download", streams, time.Second)
+	for _, key := range []string{"tcp_retransmitted_bytes_pct", "tcp_retransmitted_segments_pct"} {
+		if _, ok := r.Metrics["download.parallel."+key]; ok || len(r.Warnings) == 0 {
+			t.Errorf("partial retransmission counters reported as complete: %s", key)
+		}
 	}
 }
 

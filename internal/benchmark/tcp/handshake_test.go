@@ -7,7 +7,7 @@ import (
 
 func TestFailedHandshakeNotFastSample(t *testing.T) {
 	m := Stats([]Attempt{{ElapsedMS: 250}, {Failure: "reset"}, {Failure: "timeout", ElapsedMS: 5000}, {ElapsedMS: 501}, {ElapsedMS: 501}}).Metrics
-	if m["failure_pct"] != 40 || m["p95_ms"] != 501 || m["max_consecutive_failures"] != 2 || m["jitter_ms"] != 0 || math.Abs(m["successful_over_250ms_pct"]-200./3) > 1e-9 {
+	if delta, ok := m["mean_abs_delta_ms"]; !ok || m["failure_pct"] != 40 || m["p95_ms"] != 501 || m["max_consecutive_failures"] != 2 || delta != 0 || math.Abs(m["successful_over_250ms_pct"]-200./3) > 1e-9 {
 		t.Fatal(m)
 	}
 	all := Stats([]Attempt{{Failure: "reset"}}).Metrics

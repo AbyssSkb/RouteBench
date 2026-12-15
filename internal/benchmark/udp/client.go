@@ -63,22 +63,29 @@ func udpChallenge(conn *net.UDPConn, id [16]byte) (string, uint32, error) {
 }
 
 type udpSample struct {
-	PayloadBytes, TargetMbps, PlannedPackets int
-	ClientBuffers, ServerBuffers             *udpBuffers `json:",omitempty"`
-	Failure                                  string      `json:",omitempty"`
+	PayloadBytes   int         `json:"payload_bytes"`
+	TargetMbps     int         `json:"target_mbps"`
+	PlannedPackets int         `json:"planned_packets"`
+	ClientBuffers  *udpBuffers `json:"client_buffers,omitempty"`
+	ServerBuffers  *udpBuffers `json:"server_buffers,omitempty"`
+	Failure        string      `json:"failure,omitempty"`
 	*udpObservations
 }
 
 type udpObservations struct {
-	Up, Down                               udpTx
-	UpReceipts, DownReceipts, EchoReceipts []udpEvent `json:",omitempty"`
-	ServerDrops, ClientDrops               udpDrops
+	Upload           udpTx      `json:"upload"`
+	Download         udpTx      `json:"download"`
+	UploadReceipts   []udpEvent `json:"upload_receipts,omitempty"`
+	DownloadReceipts []udpEvent `json:"download_receipts,omitempty"`
+	EchoReceipts     []udpEvent `json:"echo_receipts,omitempty"`
+	ServerDrops      udpDrops   `json:"server_drops"`
+	ClientDrops      udpDrops   `json:"client_drops"`
 }
 
 func (sample *udpSample) receive(conn *net.UDPConn, spec udpSpec, id [16]byte, origin time.Time) error {
 	var b [udpPayload + 1]byte
 	var oob [64]byte
-	sample.DownReceipts = make([]udpEvent, 0, spec.n)
+	sample.DownloadReceipts = make([]udpEvent, 0, spec.n)
 	for {
 		n, m, _, _, err := conn.ReadMsgUDPAddrPort(b[:], oob[:])
 		if err != nil {
@@ -98,10 +105,10 @@ func (sample *udpSample) receive(conn *net.UDPConn, spec udpSpec, id [16]byte, o
 		sample.ClientDrops.sample(platform.UDPDropCount(oob[:m]))
 		switch b[16] {
 		case udpDown:
-			if len(sample.DownReceipts) >= 2*spec.n {
+			if len(sample.DownloadReceipts) >= 2*spec.n {
 				return fmt.Errorf("excess downlink duplicates")
 			}
-			sample.DownReceipts = append(sample.DownReceipts, event)
+			sample.DownloadReceipts = append(sample.DownloadReceipts, event)
 		case udpEcho:
 			if spec.rate != 0 || event.Seq%udpEchoEvery != 0 || len(sample.EchoReceipts) >= 2*spec.echoes() {
 				return fmt.Errorf("invalid echo stream")
@@ -164,7 +171,7 @@ func measureStage(parent context.Context, c *benchmark.Client, index int, addr *
 		done = make(chan error, 1)
 		go func() { done <- sample.receive(conn, spec, id, origin) }()
 	}
-	err = exchange(ctx, c, conn, spec, id, proof, origin, &sample.Up)
+	err = exchange(ctx, c, conn, spec, id, proof, origin, &sample.Upload)
 	grace := min(time.Second, spec.duration)
 	if done != nil {
 		if err == nil {
@@ -197,8 +204,8 @@ func measureStage(parent context.Context, c *benchmark.Client, index int, addr *
 		return sample, err
 	}
 	sample.ServerBuffers = data.Buffers
-	sample.Down = data.Down
-	sample.UpReceipts = data.Up
+	sample.Download = data.Download
+	sample.UploadReceipts = data.UploadReceipts
 	if spec.up {
 		sample.ServerDrops = data.Drops
 	}

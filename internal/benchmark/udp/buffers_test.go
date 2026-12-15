@@ -27,15 +27,17 @@ func TestUDPFailedStageRetainsBuffers(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stages []struct {
-		Failure                 string
-		ClientBuffers           udpBuffers
-		ServerBuffers, Up, Down json.RawMessage
+		Failure       string          `json:"failure"`
+		ClientBuffers udpBuffers      `json:"client_buffers"`
+		ServerBuffers json.RawMessage `json:"server_buffers"`
+		Upload        json.RawMessage `json:"upload"`
+		Download      json.RawMessage `json:"download"`
 	}
 	if err := json.Unmarshal(data, &stages); err != nil || len(stages) != 1 {
 		t.Fatalf("failed stage missing: %v %s", err, data)
 	}
 	stage := stages[0]
-	if stage.Failure == "" || stage.ServerBuffers != nil || stage.Up != nil || stage.Down != nil {
+	if stage.Failure == "" || stage.ServerBuffers != nil || stage.Upload != nil || stage.Download != nil {
 		t.Fatalf("unverified observations in failed stage: %s", data)
 	}
 	for _, buf := range []udpBuffer{stage.ClientBuffers.Receive, stage.ClientBuffers.Send} {

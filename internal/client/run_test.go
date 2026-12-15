@@ -19,7 +19,6 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/benchmark"
 	"github.com/AbyssSkb/RouteBench/internal/identity"
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
-	"github.com/AbyssSkb/RouteBench/internal/report"
 	"github.com/AbyssSkb/RouteBench/internal/server"
 )
 
@@ -85,33 +84,57 @@ func TestEndToEnd(t *testing.T) {
 	if r.PayloadBytes <= 0 || r.Status == "incomplete" || len(r.Phases) != 4 || r.Phases["tcp"].Metrics["failure_pct"] != 0 || r.Phases["https"].Metrics["parallel.load_ms"] <= 0 {
 		t.Fatal(r.Status, r.PayloadBytes, r.Problems)
 	}
-	for _, stage := range []string{"down1", "up1", "down4", "up4", "duplex"} {
-		if r.Phases["bulk"].Metrics[stage+".load_udp.sent"] == 0 {
-			t.Fatalf("missing independent UDP probes during %s: %v", stage, r.Problems)
-		}
-	}
-	for _, stream := range []string{"down1", "up1", "down4", "up4", "duplex.down", "duplex.up"} {
-		if r.Phases["bulk"].Metrics[stream+".mean_mbps"] <= 0 {
-			t.Fatalf("no measured goodput for %s", stream)
-		}
-	}
-	b, err := json.Marshal(r)
-	if err != nil {
+	var b bytes.Buffer
+	if err := r.WriteJSON(&b); err != nil {
 		t.Fatal(err)
 	}
-	if bytes.Contains(b, []byte(c.Token)) {
+	if bytes.Contains(b.Bytes(), []byte(c.Token)) {
 		t.Fatal("session secret in report")
 	}
-	var parsed report.Report
-	if e := json.Unmarshal(b, &parsed); e != nil {
-		t.Fatal(e)
+	type probes struct {
+		Sent int
 	}
-	var out bytes.Buffer
-	report.Render(&out, parsed)
-	if !strings.Contains(out.String(), "tcp.p95_ms") {
-		t.Fatal("missing user-visible timing")
+	type rate struct {
+		Mean      float64 `json:"mean_mbps"`
+		LoadedUDP probes  `json:"loaded_udp"`
 	}
-	t.Logf("report=%d bytes, payload=%d, warnings=%v", len(b), r.PayloadBytes, r.Problems)
+	var parsed struct {
+		Metrics struct {
+			Throughput struct {
+				Download, Upload struct{ Single, Parallel rate }
+				FullDuplex       struct {
+					Download, Upload rate
+					LoadedUDP        probes `json:"loaded_udp"`
+				} `json:"full_duplex"`
+			}
+			TCP map[string]float64
+		}
+		Samples struct {
+			TCP        []json.RawMessage
+			UDP        []json.RawMessage
+			Throughput json.RawMessage
+			HTTPS      json.RawMessage
+		}
+	}
+	if err := json.Unmarshal(b.Bytes(), &parsed); err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Samples.TCP) != c.Plan.Handshakes || len(parsed.Samples.UDP) == 0 || len(parsed.Samples.Throughput) == 0 || len(parsed.Samples.HTTPS) == 0 {
+		t.Fatal("missing raw measurements")
+	}
+	if delta, ok := parsed.Metrics.TCP["mean_abs_delta_ms"]; !ok || delta != r.Phases["tcp"].Metrics["mean_abs_delta_ms"] {
+		t.Fatal("missing or rounded TCP latency variation")
+	}
+	m := parsed.Metrics.Throughput
+	for _, stage := range []rate{m.Download.Single, m.Download.Parallel, m.Upload.Single, m.Upload.Parallel} {
+		if stage.Mean <= 0 || stage.LoadedUDP.Sent <= 0 {
+			t.Fatalf("missing goodput or load probes: %+v", m)
+		}
+	}
+	if m.FullDuplex.Download.Mean <= 0 || m.FullDuplex.Upload.Mean <= 0 || m.FullDuplex.LoadedUDP.Sent <= 0 {
+		t.Fatalf("incomplete duplex measurement: %+v", m.FullDuplex)
+	}
+	t.Logf("report=%d bytes, payload=%d", b.Len(), r.PayloadBytes)
 }
 
 func TestAccessAndLimit(t *testing.T) {

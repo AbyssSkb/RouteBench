@@ -14,15 +14,18 @@ import (
 )
 
 type Environment struct {
-	OS, Arch, Interface           string
-	CPUs                          int
-	Started                       time.Time
-	Samples                       int
-	PeakCPUPercent                *float64
-	MaxCoreEquivalentPct          *float64
-	PreflightMbps                 *float64
-	ReceiveErrors, TransmitErrors *uint64
-	Flags                         []string
+	OS                   string    `json:"os"`
+	Arch                 string    `json:"arch"`
+	Interface            string    `json:"interface"`
+	CPUs                 int       `json:"cpus"`
+	Started              time.Time `json:"started"`
+	Samples              int       `json:"samples"`
+	PeakCPUPercent       *float64  `json:"peak_cpu_pct,omitempty"`
+	MaxCoreEquivalentPct *float64  `json:"max_core_equivalent_pct,omitempty"`
+	PreflightMbps        *float64  `json:"preflight_mbps,omitempty"`
+	ReceiveErrors        *uint64   `json:"receive_errors,omitempty"`
+	TransmitErrors       *uint64   `json:"transmit_errors,omitempty"`
+	Flags                []string  `json:"flags,omitempty"`
 }
 
 type Monitor struct {

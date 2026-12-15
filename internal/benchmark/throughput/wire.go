@@ -21,10 +21,14 @@ import (
 // clock synchronization protocol. Download bins use the client GO clock,
 // upload bins the server barrier clock. The latter lies between GO and ACK.
 var bulkStages = [...]struct {
-	name     string
-	down, up int
+	name, label string
+	down, up    int
 }{
-	{"down1", 1, 0}, {"up1", 0, 1}, {"down4", 4, 0}, {"up4", 0, 4}, {"duplex", 1, 1},
+	{"download.single", "Single-stream download", 1, 0},
+	{"upload.single", "Single-stream upload", 0, 1},
+	{"download.parallel", "Four-stream download", 4, 0},
+	{"upload.parallel", "Four-stream upload", 0, 4},
+	{"full_duplex", "Full duplex", 1, 1},
 }
 
 const (
@@ -32,7 +36,7 @@ const (
 	drainIdle   = 10 * time.Second
 	drainLimit  = 30 * time.Second
 	bulkBlock   = (64 << 10) - 1 // frame including tag fills four full TLS records
-	bulkUpgrade = "routebench-bulk/1"
+	bulkUpgrade = "routebench-bulk/2"
 )
 
 func OpenStream(ctx context.Context, c *benchmark.Client, stage, slot int) (*tls.Conn, error) {
@@ -90,14 +94,15 @@ func bulkExpect(r io.Reader, want byte) error {
 // the server charge a complete fixed block *before* processing its payload.
 // The final marker and its acknowledgement cover all data including drain.
 type bulkTx struct {
-	Bytes         int64
-	TCP           *platform.TCPCounters `json:",omitempty"`
-	CounterSpanNS int64                 `json:",omitempty"`
+	Bytes         int64                 `json:"bytes"`
+	TCP           *platform.TCPCounters `json:"tcp,omitempty"`
+	CounterSpanNS int64                 `json:"counter_span_ns,omitempty"`
 }
 type bulkRx struct {
-	Bytes          int64
-	Bins           []int64
-	FirstNS, EndNS int64
+	Bytes   int64   `json:"bytes"`
+	Bins    []int64 `json:"bins"`
+	FirstNS int64   `json:"first_ns"`
+	EndNS   int64   `json:"end_ns"`
 }
 
 func bulkSend(conn net.Conn, r io.Reader, end time.Time, take func(int64) bool) (bulkTx, error) {
@@ -183,13 +188,13 @@ func bulkReceive(conn net.Conn, r io.Reader, epoch time.Time, p protocol.Plan, t
 }
 
 type bulkStream struct {
-	AckNS        int64
-	Tx           bulkTx
-	Rx           bulkRx
-	Verified     bool
-	FailurePhase string `json:",omitempty"`
-	Failure      string `json:",omitempty"`
-	Timeout      bool   `json:",omitempty"`
+	AckNS        int64  `json:"ack_ns"`
+	Tx           bulkTx `json:"sender"`
+	Rx           bulkRx `json:"receiver"`
+	Verified     bool   `json:"verified"`
+	FailurePhase string `json:"failure_phase,omitempty"`
+	Failure      string `json:"failure,omitempty"`
+	Timeout      bool   `json:"timeout,omitempty"`
 }
 
 func (s *bulkStream) fail(phase string, err error) error {

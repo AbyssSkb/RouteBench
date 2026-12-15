@@ -53,7 +53,7 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 	r.SourceID = fmt.Sprintf("%x", sha256.Sum256([]byte(env.Peer)))[:16]
 	peer, _, _ := net.SplitHostPort(c.Addr)
 	m := platform.Observe(ctx, peer, c.Dialer, cancel)
-	partial := false
+	partial, warned := false, false
 	defer func() {
 		p.Begin("Closing session · checking payload usage", 0)
 		end, cancelEnd := context.WithTimeout(context.Background(), 8*time.Second)
@@ -79,7 +79,7 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 		}
 		if err == nil {
 			r.Status = "complete"
-			if len(r.Problems) > 0 || len(r.Server.Flags)+len(r.Client.Flags) > 0 {
+			if warned || len(r.Server.Flags)+len(r.Client.Flags) > 0 {
 				r.Status = "flagged"
 			}
 			if partial {
@@ -104,7 +104,7 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 	phases := []struct {
 		name    string
 		measure func(context.Context, *benchmark.Client) (report.Result, error)
-	}{{"tcp", tcp.Measure}, {"udp", udp.Measure}, {"bulk", throughput.Measure}, {"https", https.Measure}}
+	}{{"tcp", tcp.Measure}, {"udp", udp.Measure}, {"throughput", throughput.Measure}, {"https", https.Measure}}
 	usable := false
 	for _, phase := range phases {
 		if ctx.Err() != nil {
@@ -118,9 +118,7 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 			sample.Failure = e.Error()
 		}
 		r.Phases[phase.name] = sample
-		for _, warning := range sample.Warnings {
-			r.Problems = append(r.Problems, phase.name+": "+warning)
-		}
+		warned = warned || len(sample.Warnings) > 0
 		if ctx.Err() != nil || errors.Is(e, protocol.ErrSessionRejected) {
 			return r, errors.Join(context.Cause(ctx), e)
 		}
@@ -138,18 +136,7 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 		}
 		if sample.Failure != "" {
 			partial = true
-			r.Problems = append(r.Problems, phase.name+": "+sample.Failure)
-			p.Note("%s: some results unavailable: %s", phase.name, sample.Failure)
-			if e != nil {
-				continue
-			}
-		}
-		m := sample.Metrics
-		switch phase.name {
-		case "tcp":
-			p.Note("TCP  %d attempts · median %s · P95 %s · failure rate %s", c.Plan.Handshakes, progress.Metric(m, "p50_ms", " ms"), progress.Metric(m, "p95_ms", " ms"), progress.Metric(m, "failure_pct", "%"))
-		case "https":
-			p.Note("HTTPS  median TTFB %s · parallel load %s · cold request failure rate %s", progress.Metric(m, "cold.ttfb.p50_ms", " ms"), progress.Metric(m, "parallel.load_ms", " ms"), progress.Metric(m, "cold.failure_pct", "%"))
+			p.Note("%s: some results unavailable", phase.name)
 		}
 	}
 	if !usable {

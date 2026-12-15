@@ -13,14 +13,15 @@ import (
 // KernelBytes is the unmodified getsockopt value, not usable payload capacity.
 // No request means the OS default was left alone, not that a set failed.
 type udpBuffer struct {
-	RequestedBytes int   `json:",omitempty"`
-	SetOK          *bool `json:",omitempty"`
-	KernelBytes    *int  `json:",omitempty"`
+	RequestedBytes int   `json:"requested_bytes,omitempty"`
+	SetOK          *bool `json:"set_ok,omitempty"`
+	KernelBytes    *int  `json:"kernel_bytes,omitempty"`
 }
 
 type udpBuffers struct {
-	Receive, Send udpBuffer
-	LinuxDoubled  bool `json:",omitempty"`
+	Receive      udpBuffer `json:"receive"`
+	Send         udpBuffer `json:"send"`
+	LinuxDoubled bool      `json:"linux_doubled,omitempty"`
 }
 
 func (b *udpBuffer) request(size int, set func(int) error) {
@@ -61,7 +62,7 @@ func kernelBytes(fd uintptr, option int) *int {
 }
 
 func (b *udpBuffers) report(r *report.Result, side string) {
-	if b == nil { // No socket, or a server predating buffer reports.
+	if b == nil {
 		return
 	}
 	warn := func(message string) {

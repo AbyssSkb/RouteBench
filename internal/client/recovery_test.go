@@ -23,20 +23,34 @@ func TestPhaseIsolation(t *testing.T) {
 	}
 	var logs bytes.Buffer
 	r, err := Run(t.Context(), c, &logs)
-	if err != nil || r.Status != "partial" || r.Phases["udp"].Failure == "" || !strings.Contains(r.Phases["bulk"].Failure, "duplex") {
+	if err != nil || r.Status != "partial" || r.Phases["udp"].Failure == "" || !strings.Contains(r.Phases["throughput"].Failure, "duplex") {
 		t.Fatal(err, r.Status, r.Problems)
 	}
-	m := r.Phases["bulk"].Metrics
-	for _, missing := range []string{"down1.mean_mbps", "down.single_vs_four_pct", "duplex.down.mean_mbps", "duplex.up.drop_vs_single_pct"} {
+	m := r.Phases["throughput"].Metrics
+	for _, missing := range []string{"download.single.mean_mbps", "download.single_vs_parallel_pct", "full_duplex.download.mean_mbps", "full_duplex.upload.drop_vs_single_pct"} {
 		if _, ok := m[missing]; ok {
 			t.Fatal("invented derived metric", missing)
 		}
 	}
-	if m["up1.mean_mbps"] <= 0 || m["down4.mean_mbps"] <= 0 || r.Phases["https"].Metrics["parallel.load_ms"] <= 0 {
+	if m["upload.single.mean_mbps"] <= 0 || m["download.parallel.mean_mbps"] <= 0 || r.Phases["https"].Metrics["parallel.load_ms"] <= 0 {
 		t.Fatal("did not complete later tests", logs.String())
 	}
-	if _, err := json.Marshal(r); err != nil {
+	var b bytes.Buffer
+	if err := r.WriteJSON(&b); err != nil {
 		t.Fatal(err)
+	}
+	var doc struct {
+		Diagnostics struct {
+			Phases map[string]struct{ Failure string }
+		}
+	}
+	if err := json.Unmarshal(b.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"udp", "throughput"} {
+		if doc.Diagnostics.Phases[name].Failure != r.Phases[name].Failure {
+			t.Errorf("lost %s error details", name)
+		}
 	}
 }
 

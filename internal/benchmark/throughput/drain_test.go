@@ -84,16 +84,16 @@ func TestPartialTransferRates(t *testing.T) {
 	ok := bulkStream{Verified: true, Rx: bulkRx{Bins: []int64{125000}}}
 	bad := bulkStream{FailurePhase: "summary", Rx: ok.Rx}
 	r := report.NewResult()
-	duplex := bulkTrial{Down: []bulkStream{ok}, Up: []bulkStream{bad}}
-	duplex.recordRates(&r, "duplex", time.Second)
-	four := bulkTrial{Down: []bulkStream{ok, bad, ok, ok}}
-	four.recordRates(&r, "down4", time.Second)
-	for _, k := range []string{"duplex.down", "down4.stream.0", "down4.stream.2", "down4.stream.3"} {
+	duplex := bulkTrial{Stage: "full_duplex", Down: []bulkStream{ok}, Up: []bulkStream{bad}}
+	duplex.recordRates(&r, "Full duplex", time.Second)
+	parallel := bulkTrial{Stage: "download.parallel", Down: []bulkStream{ok, bad, ok, ok}}
+	parallel.recordRates(&r, "Four-stream download", time.Second)
+	for _, k := range []string{"full_duplex.download", "download.parallel.streams.0", "download.parallel.streams.2", "download.parallel.streams.3"} {
 		if r.Metrics[k+".mean_mbps"] != 1 {
 			t.Errorf("lost verified result for %s", k)
 		}
 	}
-	for _, k := range []string{"duplex.up", "down4", "down4.stream.1"} {
+	for _, k := range []string{"full_duplex.upload", "download.parallel", "download.parallel.streams.1"} {
 		if _, present := r.Metrics[k+".mean_mbps"]; present {
 			t.Errorf("reported unverified rate for %s", k)
 		}

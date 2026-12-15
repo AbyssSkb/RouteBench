@@ -13,9 +13,9 @@ import (
 )
 
 type Attempt struct {
-	OffsetMS  float64
-	ElapsedMS float64
-	Failure   string `json:",omitempty"`
+	OffsetMS  float64 `json:"offset_ms"`
+	ElapsedMS float64 `json:"elapsed_ms"`
+	Failure   string  `json:"failure,omitempty"`
 }
 
 func Stats(a []Attempt) report.Result {
@@ -63,7 +63,7 @@ func Stats(a []Attempt) report.Result {
 	m["max_ms"] = values[len(values)-1]
 	m["stddev_ms"] = math.Sqrt(max(0, squares/n-mean*mean))
 	if pairs > 0 {
-		m["jitter_ms"] = diffs / float64(pairs)
+		m["mean_abs_delta_ms"] = diffs / float64(pairs)
 	}
 	for _, p := range []int{50, 90, 95, 99} {
 		m[fmt.Sprintf("p%d_ms", p)] = values[(len(values)*p-1)/100]

@@ -1,11 +1,9 @@
 package report
 
 import (
-	"fmt"
+	"encoding/json"
 	"io"
-	"maps"
-	"slices"
-	"text/tabwriter"
+	"strings"
 	"time"
 
 	"github.com/AbyssSkb/RouteBench/internal/platform"
@@ -25,29 +23,97 @@ type Report struct {
 }
 
 type Result struct {
-	Failure  string             `json:",omitempty"`
-	Metrics  map[string]float64 // ASCII dot-separated names, suffix units _ms _pct _mbps etc.; omit unavailable
+	Metrics  map[string]float64 // Paths are relative to the phase. Missing means unavailable.
 	Raw      any
-	Warnings []string `json:",omitempty"`
+	Failure  string
+	Warnings []string
 }
 
 func NewResult() Result { return Result{Metrics: make(map[string]float64)} }
 
 func Milliseconds(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
 
-func Render(w io.Writer, r Report) {
-	fmt.Fprintf(w, "%s [%s]\n", r.Target, r.Status)
-	t := tabwriter.NewWriter(w, 0, 0, 3, ' ', 0)
-	for _, section := range []string{"tcp", "udp", "bulk", "https"} {
-		metrics := r.Phases[section].Metrics
-		for _, name := range slices.Sorted(maps.Keys(metrics)) {
-			fmt.Fprintf(t, "%s.%s\t%.6g\n", section, name, metrics[name])
+// Expand metric paths once at the JSON boundary, not while probes are running.
+func nested(metrics map[string]float64) map[string]any {
+	root := make(map[string]any)
+	for path, value := range metrics {
+		node := root
+		for {
+			key, rest, more := strings.Cut(path, ".")
+			if !more {
+				node[key] = value
+				break
+			}
+			if node[key] == nil {
+				node[key] = make(map[string]any)
+			}
+			node = node[key].(map[string]any)
+			path = rest
 		}
 	}
-	t.Flush()
-	for _, messages := range [][]string{r.Problems, r.Client.Flags, r.Server.Flags} {
-		for _, message := range messages {
-			fmt.Fprintf(w, "! %q\n", message)
+	return root
+}
+
+type environment struct {
+	Client platform.Environment `json:"client,omitzero"`
+	Server platform.Environment `json:"server,omitzero"`
+}
+
+type phaseDiagnostics struct {
+	Failure  string   `json:"failure,omitempty"`
+	Warnings []string `json:"warnings,omitempty"`
+}
+
+type diagnostics struct {
+	Session []string                    `json:"session,omitempty"`
+	Client  []string                    `json:"client,omitempty"`
+	Server  []string                    `json:"server,omitempty"`
+	Phases  map[string]phaseDiagnostics `json:"phases,omitempty"`
+}
+
+// WriteJSON shares the original samples with the encoder; the UDP timelines
+// can be much larger than all of the computed metrics together.
+func (r Report) WriteJSON(w io.Writer) error {
+	env := environment{r.Client, r.Server}
+	diag := diagnostics{
+		Session: r.Problems, Client: env.Client.Flags, Server: env.Server.Flags,
+		Phases: make(map[string]phaseDiagnostics),
+	}
+	env.Client.Flags, env.Server.Flags = nil, nil
+	metrics := make(map[string]map[string]any, len(r.Phases))
+	samples := make(map[string]any, len(r.Phases))
+	for name, phase := range r.Phases {
+		if len(phase.Metrics) != 0 {
+			metrics[name] = nested(phase.Metrics)
+		}
+		if phase.Raw != nil {
+			samples[name] = phase.Raw
+		}
+		if phase.Failure != "" || len(phase.Warnings) != 0 {
+			diag.Phases[name] = phaseDiagnostics{phase.Failure, phase.Warnings}
 		}
 	}
+	return json.NewEncoder(w).Encode(struct {
+		Protocol      string                    `json:"protocol"`
+		ClientVersion string                    `json:"client_version"`
+		ServerVersion string                    `json:"server_version,omitempty"`
+		Status        string                    `json:"status"`
+		Target        string                    `json:"target"`
+		Endpoint      string                    `json:"endpoint"`
+		SourceID      string                    `json:"source_id,omitempty"`
+		Started       time.Time                 `json:"started"`
+		Finished      time.Time                 `json:"finished"`
+		LimitBytes    int64                     `json:"limit_bytes"`
+		PayloadBytes  int64                     `json:"payload_bytes"`
+		Plan          protocol.Plan             `json:"plan"`
+		Environment   environment               `json:"environment"`
+		Metrics       map[string]map[string]any `json:"metrics"`
+		Samples       map[string]any            `json:"samples"`
+		Diagnostics   diagnostics               `json:"diagnostics"`
+	}{
+		Protocol: r.Protocol, ClientVersion: r.ClientVersion, ServerVersion: r.ServerVersion,
+		Status: r.Status, Target: r.Target, Endpoint: r.Endpoint, SourceID: r.SourceID,
+		Started: r.Started, Finished: r.Finished, LimitBytes: r.LimitBytes, PayloadBytes: r.PayloadBytes,
+		Plan: r.Plan, Environment: env, Metrics: metrics, Samples: samples, Diagnostics: diag,
+	})
 }

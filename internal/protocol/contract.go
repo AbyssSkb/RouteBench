@@ -10,16 +10,20 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/platform"
 )
 
-const Version = "0.4.0"
+const Version = "0.5.0"
 const DefaultPort = "8443"
-const Name = "routebench/1"
+const Name = "routebench/2"
 
 type Plan struct {
-	Handshakes                             int
-	Interval                               time.Duration
-	UDPPackets                             int // per size per direction
-	UDPTick, StepTime, Warmup, Window, Bin time.Duration
-	HTTPSRequests                          int
+	Handshakes    int           `json:"tcp_attempts"`
+	Interval      time.Duration `json:"tcp_interval_ns"`
+	UDPPackets    int           `json:"udp_packets_per_size_per_direction"`
+	UDPTick       time.Duration `json:"udp_interval_ns"`
+	StepTime      time.Duration `json:"udp_step_ns"`
+	Warmup        time.Duration `json:"warmup_ns"`
+	Window        time.Duration `json:"window_ns"`
+	Bin           time.Duration `json:"bin_ns"`
+	HTTPSRequests int           `json:"https_cold_requests"`
 }
 
 var Standard = Plan{300, 500 * time.Millisecond, 2000, 20 * time.Millisecond, 5 * time.Second, 3 * time.Second, 20 * time.Second, time.Second, 30}
