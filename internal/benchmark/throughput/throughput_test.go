@@ -79,8 +79,32 @@ func TestBulkRecoveryRequiresConsecutiveSuccesses(t *testing.T) {
 	if _, ok := recoveryTime(probes[:5], 5); ok {
 		t.Fatal("premature recovery after a timeout")
 	}
-	if ms, ok := recoveryTime(probes, 5); !ok || ms != 2505 {
+	if ms, ok := recoveryTime(probes, 5); !ok || ms != 1504 {
 		t.Fatalf("recovery = %v, %v", ms, ok)
+	}
+}
+
+func TestLoadEchoDeadlineAndWindow(t *testing.T) {
+	start := time.Unix(10, 0)
+	w := loadPeriod{Stage: "upload.single", Start: start, End: start.Add(time.Second)}
+	points := []echoPoint{
+		{start.Add(-time.Millisecond), time.Millisecond},
+		{start, 0},
+		{start.Add(time.Millisecond), 0},
+		{start.Add(2 * time.Millisecond), 0},
+		{start.Add(3 * time.Millisecond), protocol.UDPEchoTimeout},
+		{w.End, time.Millisecond},
+	}
+	r := report.NewResult()
+	w.recordEchoes(&r, points)
+	const base = "upload.single.loaded_udp."
+	if r.Metrics[base+"timeout_pct"] != 75 || r.Metrics[base+"rtt_p95_ms"] != 2000 || r.Metrics[base+"sent"] != 4 {
+		t.Fatal(r.Metrics)
+	}
+	r = report.NewResult()
+	w.recordEchoes(&r, points[:4])
+	if _, present := r.Metrics[base+"rtt_p95_ms"]; present || r.Metrics[base+"timeout_pct"] != 100 {
+		t.Fatal("all echoes timed out", r.Metrics)
 	}
 }
 

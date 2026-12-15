@@ -42,6 +42,16 @@ done
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/routebench-test.XXXXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 sh "$builder" https://downloads.example.org/v1 "$tmp"
+# A Linux ELF of the same architecture also runs in some Termux environments,
+# but cannot use Android's system resolver. Check the actual release binaries.
+ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}
+for tool in "$ndk"/toolchains/llvm/prebuilt/*/bin/llvm-readelf; do
+    for arch in arm64 amd64; do
+        exe=$tmp/routebench-android-$arch
+        "$tool" -l "$exe" | grep -q '/system/bin/linker64'
+        "$tool" -Ws "$exe" | grep -q 'UND.*getaddrinfo'
+    done
+done
 sh "$short" "$tmp" 192.0.2.1:8443 > "$tmp/single"
 sh -n "$tmp/single"
 printf '\n' >> "$tmp/routebench.sh"

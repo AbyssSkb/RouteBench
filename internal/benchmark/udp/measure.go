@@ -6,6 +6,7 @@ import (
 	"net"
 
 	"github.com/AbyssSkb/RouteBench/internal/benchmark"
+	"github.com/AbyssSkb/RouteBench/internal/protocol"
 	"github.com/AbyssSkb/RouteBench/internal/report"
 )
 
@@ -72,38 +73,38 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 			}
 			continue
 		}
-		tx, rx, drops := result.Upload, result.UploadReceipts, result.ServerDrops
-		if spec.down {
-			tx, rx, drops = result.Download, result.DownloadReceipts, result.ClientDrops
+		stop, err := recordStep(&r, spec, result, direction, label)
+		if err != nil {
+			return r, err
 		}
-		prefix := "steps." + direction + "."
-		step := fmt.Sprintf("%s%d.", prefix, spec.rate)
-		x, limited, err := recordStream(&r, step, label, spec, tx, rx, drops)
-		if len(tx.SentNS) == 0 && tx.BufferErrors > 0 && len(rx) == 0 {
-			r.Failure = label + ": local sender unable to send any packets"
+		if stop {
 			if spec.down {
 				break
 			}
 			i = firstDownload - 1
-			continue
 		}
-		if err != nil {
-			return r, err
-		}
-		if !limited && x.loss() <= 5 {
-			r.Metrics[prefix+"highest_tested_rate_at_5pct_loss_mbps"] = float64(spec.rate)
-			if x.loss() <= 1 {
-				r.Metrics[prefix+"highest_tested_rate_at_1pct_loss_mbps"] = float64(spec.rate)
-			}
-			continue
-		}
-		if x.loss() > 5 {
-			r.Warnings = append(r.Warnings, fmt.Sprintf("UDP %s: loss exceeded 5%% at %d Mbps; stopped escalation", direction, spec.rate))
-		}
-		if spec.down {
-			break
-		}
-		i = firstDownload - 1
 	}
 	return r, ctx.Err()
+}
+
+// A constrained step ends only its own direction. Keep its measured values.
+func recordStep(r *report.Result, spec stageSpec, result sample, direction, label string) (bool, error) {
+	tx, rx, drops := result.Upload, result.UploadReceipts, result.ServerDrops
+	if spec.down {
+		tx, rx, drops = result.Download, result.DownloadReceipts, result.ClientDrops
+	}
+	step := fmt.Sprintf("steps.%s.%d.", direction, spec.rate)
+	x, limited, err := recordStream(r, step, label, spec, tx, rx, drops)
+	if len(tx.SentNS) == 0 && tx.BufferErrors > 0 && len(rx) == 0 {
+		r.Failure = label + ": sender could not send any packets"
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if x.loss() > 5 && spec.rate < protocol.UDPStepMbps[len(protocol.UDPStepMbps)-1] {
+		r.Warnings = append(r.Warnings, label+": loss exceeded 5%; stopped escalation")
+		return true, nil
+	}
+	return limited, nil
 }

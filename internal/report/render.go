@@ -7,6 +7,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"unicode"
+
+	"github.com/AbyssSkb/RouteBench/internal/protocol"
 )
 
 type readings map[string]float64
@@ -62,10 +64,21 @@ func renderUDP(w io.Writer, m readings) {
 		fmt.Fprintf(w, "  %s B\t%s\t%s\t%s\t%s\n", size, m.pct(prefix+"download.loss"), m.pct(prefix+"upload.loss"),
 			m.ms(prefix+"rtt_p50"), m.ms(prefix+"rtt_p95"))
 	}
-	fmt.Fprintln(w, "\n  Highest qualifying rate\tDownload\tUpload")
-	for _, loss := range []string{"1", "5"} {
-		key := ".highest_tested_rate_at_" + loss + "pct_loss"
-		fmt.Fprintf(w, "  ≤%s%% loss\t%s\t%s\n", loss, m.mbps("steps.download"+key), m.mbps("steps.upload"+key))
+	header := false
+	for _, rate := range protocol.UDPStepMbps {
+		down := fmt.Sprintf("steps.download.%d.", rate)
+		up := fmt.Sprintf("steps.upload.%d.", rate)
+		_, download := m[down+"sent"]
+		_, upload := m[up+"sent"]
+		if !download && !upload {
+			continue
+		}
+		if !header {
+			fmt.Fprintln(w, "\nUDP Throughput\n  Target\tDownload\tLoss\tUpload\tLoss")
+			header = true
+		}
+		fmt.Fprintf(w, "  %d Mbps\t%s\t%s\t%s\t%s\n", rate,
+			m.mbps(down+"received"), m.pct(down+"loss"), m.mbps(up+"received"), m.pct(up+"loss"))
 	}
 }
 
@@ -95,32 +108,22 @@ func renderRates(w io.Writer, m readings) {
 
 func renderLoad(w io.Writer, m readings) {
 	header := false
-	const retrans = ".tcp_retransmitted_bytes"
 	row := func(label, stage string) {
-		_, udp := m[stage+".loaded_udp.loss_pct"]
+		echo := stage + ".loaded_udp."
+		_, udp := m[echo+"timeout_pct"]
 		v, measured := m[stage+".loaded_tcp.p95_delta_ms"]
-		_, bytes := m[stage+retrans+"_pct"]
-		var counters string
-		if stage == "full_duplex" {
-			_, down := m[stage+".download"+retrans+"_pct"]
-			_, up := m[stage+".upload"+retrans+"_pct"]
-			bytes = down || up
-			counters = "Down " + m.pct(stage+".download"+retrans) + "  Up " + m.pct(stage+".upload"+retrans)
-		} else {
-			counters = m.pct(stage + retrans)
-		}
-		if !udp && !measured && !bytes {
+		if !udp && !measured {
 			return
 		}
 		if !header {
-			fmt.Fprintln(w, "\nUnder Load\n  Mode\tTCP P95 change\tUDP echo loss\tTCP retransmission")
+			fmt.Fprintf(w, "\nUnder Load\n  Mode\tTCP P95 change\tUDP RTT P95\tUDP timeout (%s)\n", protocol.UDPEchoTimeout)
 			header = true
 		}
 		delta := "N/A"
 		if measured {
 			delta = fmt.Sprintf("%+.2f ms", v)
 		}
-		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", label, delta, m.pct(stage+".loaded_udp.loss"), counters)
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\n", label, delta, m.ms(echo+"rtt_p95"), m.pct(echo+"timeout"))
 	}
 	for _, stage := range []struct{ label, key string }{
 		{"Single-stream download", "download.single"}, {"Single-stream upload", "upload.single"},
@@ -135,6 +138,9 @@ func renderDiagnostics(w io.Writer, r Report) {
 	const limit = 5
 	seen := make(map[string]bool)
 	show := func(label, message string) {
+		if label == "UDP: " {
+			message = strings.TrimPrefix(message, "UDP ")
+		}
 		if r.Target != "" {
 			message = strings.ReplaceAll(message, r.Target+"/", "/")
 		}

@@ -52,9 +52,11 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 		if errors.Is(probeErr, protocol.ErrSessionRejected) {
 			return r, probeErr
 		}
-		r.Warnings = append(r.Warnings, fmt.Sprintf("UDP load probe: %v", probeErr))
+		message := fmt.Sprintf("UDP load probe: %v", probeErr)
 		if r.Failure == "" {
-			r.Failure = "UDP load probes incomplete"
+			r.Failure = message
+		} else {
+			r.Warnings = append(r.Warnings, message)
 		}
 	}
 	if r.Metrics == nil {
@@ -64,28 +66,7 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 		if _, valid := r.Metrics[w.Stage+".loaded_tcp.attempts"]; !valid {
 			continue
 		}
-		base := w.Stage + ".loaded_udp."
-		var latency []float64
-		var sent int
-		for _, pt := range points {
-			if pt.Sent.Before(w.Start) || !pt.Sent.Before(w.End) {
-				continue
-			}
-			sent++
-			if pt.Duration > 0 {
-				latency = append(latency, report.Milliseconds(pt.Duration))
-			}
-		}
-		if sent == 0 {
-			r.Warnings = append(r.Warnings, w.label+": no UDP load samples")
-			continue
-		}
-		r.Metrics[base+"sent"] = float64(sent)
-		r.Metrics[base+"loss_pct"] = float64(sent-len(latency)) * 100 / float64(sent)
-		if len(latency) > 0 {
-			slices.Sort(latency)
-			r.Metrics[base+"p95_ms"] = latency[(len(latency)*95-1)/100]
-		}
+		w.recordEchoes(&r, points)
 	}
 	r.Raw = struct {
 		Transfer any          `json:"transfer"`
@@ -93,4 +74,31 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 		Echo     []echoPoint  `json:"echo"`
 	}{r.Raw, windows, points}
 	return r, err
+}
+
+// A zero duration means no valid echo by the deadline, not a zero RTT.
+func (w loadPeriod) recordEchoes(r *report.Result, points []echoPoint) {
+	var latency []float64
+	var sent int
+	for _, pt := range points {
+		if pt.Sent.Before(w.Start) || !pt.Sent.Before(w.End) {
+			continue
+		}
+		sent++
+		if pt.Duration > 0 {
+			latency = append(latency, report.Milliseconds(pt.Duration))
+		}
+	}
+	if sent == 0 {
+		r.Warnings = append(r.Warnings, w.label+": no UDP load samples")
+		return
+	}
+	base := w.Stage + ".loaded_udp."
+	r.Metrics[base+"sent"] = float64(sent)
+	r.Metrics[base+"timeout_ms"] = report.Milliseconds(protocol.UDPEchoTimeout)
+	r.Metrics[base+"timeout_pct"] = float64(sent-len(latency)) * 100 / float64(sent)
+	if len(latency) > 0 {
+		slices.Sort(latency)
+		r.Metrics[base+"rtt_p95_ms"] = latency[(len(latency)*95-1)/100]
+	}
 }

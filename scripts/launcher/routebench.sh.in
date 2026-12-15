@@ -10,9 +10,15 @@ routebench() {
     esac
     os=$(uname -s)
     arch=$(uname -m)
+    root=${TMPDIR:-/tmp}
     case $os in
         Darwin) os=darwin ;;
-        Linux)  os=linux ;;
+        Linux)
+            os=linux
+            if [ -n "${TERMUX_VERSION:-}" ] || [ -x /system/bin/getprop ]; then
+                os=android
+                root=${TMPDIR:-${PREFIX:?Run this command in Termux}/tmp}
+            fi ;;
         *) echo "Unsupported OS: $os" >&2; exit 1 ;;
     esac
     case $arch in
@@ -21,13 +27,14 @@ routebench() {
         *) echo "Unsupported architecture: $arch" >&2; exit 1 ;;
     esac
     case $os-$arch in
+        android-amd64) expected='@android-amd64@' ;;
+        android-arm64) expected='@android-arm64@' ;;
         darwin-amd64) expected='@darwin-amd64@' ;;
         darwin-arm64) expected='@darwin-arm64@' ;;
         linux-amd64)  expected='@linux-amd64@' ;;
         linux-arm64)  expected='@linux-arm64@' ;;
     esac
 
-    root=${TMPDIR:-/tmp}
     case $root in /*) ;; *) root=$PWD/$root ;; esac
     tmp=$(mktemp -d "$root/routebench.XXXXXXXX")
     trap 'rm -rf "$tmp"' EXIT

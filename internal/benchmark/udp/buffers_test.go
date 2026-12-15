@@ -59,7 +59,7 @@ func TestUDPBufferWarnings(t *testing.T) {
 	// More than requested, but less than Linux would report without a cap.
 	b.report(&r, "server")
 	b.report(&r, "server")
-	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "server receive") || !strings.Contains(r.Warnings[0], "2000") {
+	if len(r.Warnings) != 1 || !strings.Contains(r.Warnings[0], "server receive") || !strings.Contains(r.Warnings[0], "1000 B") || !strings.Contains(r.Warnings[0], "1500 B") {
 		t.Fatalf("missed cap or warned about an untouched buffer: %v", r.Warnings)
 	}
 	b.LinuxDoubled = false

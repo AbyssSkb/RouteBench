@@ -46,17 +46,41 @@ digest() {
     printf '%s  %s\n' "$hash" "${1##*/}" >> "$stage/SHA256SUMS"
 }
 
+# Android uses Bionic's resolver through cgo, not Linux's resolv.conf.
+ndk=${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-}}
+case $(uname -s) in
+    Darwin) host=darwin-x86_64 ;;
+    Linux) host=linux-x86_64 ;;
+    *) echo 'Build releases on macOS or Linux with the Android NDK.' >&2; exit 1 ;;
+esac
+tools=$ndk/toolchains/llvm/prebuilt/$host/bin
+if [ -z "$ndk" ] || [ ! -x "$tools/aarch64-linux-android24-clang" ] || [ ! -x "$tools/x86_64-linux-android24-clang" ]; then
+    echo 'Set ANDROID_NDK_HOME to an Android NDK with API 24 toolchains.' >&2
+    exit 1
+fi
+
 # Pin the local toolchain externally for byte-identical rebuilds.
 export GOENV=off GOFLAGS='' GOWORK=off GOTOOLCHAIN=local GOPROXY=off
-export CGO_ENABLED=0 GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0
-for os in darwin linux windows; do
+export GOEXPERIMENT='' GOAMD64=v1 GOARM64=v8.0
+for os in darwin linux windows android; do
     for arch in amd64 arm64; do
         target=$os-$arch
         name=routebench-$target
         if [ "$os" = windows ]; then name=$name.exe; fi
-        GOOS=$os GOARCH=$arch go build -mod=readonly -trimpath -buildvcs=false \
-            -pgo=off -ldflags="-s -w -buildid=" \
-            -o "$stage/$name" ./cmd/routebench
+        (
+            export GOOS=$os GOARCH=$arch CGO_ENABLED=0
+            flags='-s -w -buildid='
+            if [ "$os" = android ]; then
+                case $arch in
+                    arm64) triple=aarch64 ;;
+                    amd64) triple=x86_64 ;;
+                esac
+                export CGO_ENABLED=1 CC="$tools/$triple-linux-android24-clang"
+                flags="$flags -extldflags=-Wl,-z,max-page-size=16384"
+            fi
+            go build -mod=readonly -trimpath -buildvcs=false -pgo=off \
+                -ldflags="$flags" -o "$stage/$name" ./cmd/routebench
+        )
         digest "$stage/$name"
         printf 's|@%s@|%s|g\n' "$target" "$hash" >> "$stage/pins.sed"
     done

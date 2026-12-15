@@ -13,12 +13,11 @@ import (
 )
 
 var payloadSizes = [...]int{64, 512, 1200}
-var rates = [...]int{1, 5, 10, 25, 50, 100}
 
 const (
 	firstUpload       = len(payloadSizes)
-	firstDownload     = firstUpload + len(rates)
-	stageCount        = firstDownload + len(rates)
+	firstDownload     = firstUpload + len(protocol.UDPStepMbps)
+	stageCount        = firstDownload + len(protocol.UDPStepMbps)
 	payloadSize       = 1200
 	echoEvery         = 5
 	helloSize         = 32
@@ -40,7 +39,7 @@ func stageAt(p protocol.Plan, index int) stageSpec {
 	if index < firstUpload {
 		return stageSpec{payloadSizes[index], 0, p.UDPPackets, p.UDPTick * time.Duration(p.UDPPackets), true, true}
 	}
-	rate := rates[(index-firstUpload)%len(rates)]
+	rate := protocol.UDPStepMbps[(index-firstUpload)%len(protocol.UDPStepMbps)]
 	const bits = payloadSize * 8
 	n := max(1, int((int64(rate)*p.StepTime.Nanoseconds()+bits*500)/(bits*1000)))
 	return stageSpec{payloadSize, rate, n, p.StepTime, index < firstDownload, index >= firstDownload}

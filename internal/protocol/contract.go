@@ -10,9 +10,13 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/platform"
 )
 
-const Version = "0.5.1"
+const Version = "0.6.0"
 const DefaultPort = "8443"
 const Name = "routebench/2"
+const UDPEchoTimeout = 2 * time.Second
+
+// UDPStepMbps sets the target rates in wire order for each direction.
+var UDPStepMbps = [...]int{1, 5, 10, 25, 50, 100}
 
 type Plan struct {
 	Handshakes    int           `json:"tcp_attempts"`

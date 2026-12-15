@@ -9,12 +9,12 @@ import (
 	"time"
 
 	"github.com/AbyssSkb/RouteBench/internal/benchmark"
+	"github.com/AbyssSkb/RouteBench/internal/protocol"
 )
 
 const (
-	loadTick    = 100 * time.Millisecond
-	loadCount   = 3000
-	loadTimeout = 2 * time.Second
+	loadTick  = 100 * time.Millisecond
+	loadCount = 3000
 )
 
 // Emitting callbacks in send order makes a loss indistinguishable from a
@@ -55,7 +55,7 @@ func LoadEcho(ctx context.Context, c *benchmark.Client, record func(time.Time, t
 		now := time.Now()
 		for first < len(probes) {
 			p := probes[first]
-			if p.rtt == 0 && now.Sub(p.sent) < loadTimeout {
+			if p.rtt == 0 && now.Sub(p.sent) < protocol.UDPEchoTimeout {
 				break
 			}
 			record(p.sent, p.rtt)
@@ -91,7 +91,7 @@ func LoadEcho(ctx context.Context, c *benchmark.Client, record func(time.Time, t
 			if first == len(probes) {
 				return nil
 			}
-			deadline = probes[first].sent.Add(loadTimeout)
+			deadline = probes[first].sent.Add(protocol.UDPEchoTimeout)
 		}
 		if err := conn.SetReadDeadline(deadline); err != nil {
 			return err
@@ -113,7 +113,7 @@ func LoadEcho(ctx context.Context, c *benchmark.Client, record func(time.Time, t
 		}
 		p := &probes[e.Seq]
 		rtt := received.Sub(p.sent)
-		if p.rtt == 0 && rtt <= loadTimeout && e.SentNS == p.sent.Sub(origin).Nanoseconds() {
+		if p.rtt == 0 && rtt <= protocol.UDPEchoTimeout && e.SentNS == p.sent.Sub(origin).Nanoseconds() {
 			p.rtt = rtt
 		}
 	}

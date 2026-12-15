@@ -256,21 +256,18 @@ func latency(r *report.Result, name, label string, a []tcp.Attempt) (float64, bo
 	return p95, ok
 }
 
-// Time from quiescence until completion of three consecutive probes no
-// slower than the idle P95. Never substitute the window length for censoring.
+// The next two successful probes confirm recovery; they do not delay its estimate.
 func recoveryTime(a []tcp.Attempt, baseline float64) (float64, bool) {
 	run := 0
-	var complete float64
-	for _, v := range a {
+	for i, v := range a {
 		if v.Failure != "" || v.ElapsedMS > baseline {
 			run = 0
-			complete = 0
 			continue
 		}
 		run++
-		complete = max(complete, v.OffsetMS+v.ElapsedMS)
 		if run == 3 {
-			return complete, true
+			first := a[i-2]
+			return first.OffsetMS + first.ElapsedMS, true
 		}
 	}
 	return 0, false

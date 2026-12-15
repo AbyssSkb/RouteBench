@@ -37,6 +37,28 @@ func TestUDPLossRunsAndTiming(t *testing.T) {
 	}
 }
 
+func TestStepStopsAboveFivePercentWithoutDiscardingResults(t *testing.T) {
+	spec := stageSpec{rate: 1, size: 1200, n: 100, duration: 960 * time.Millisecond, up: true}
+	s := sample{observations: &observations{}}
+	s.Upload.DurationNS = int64(spec.duration)
+	for i := range spec.n {
+		ns := int64(i) * int64(spec.duration) / int64(spec.n)
+		s.Upload.SentNS = append(s.Upload.SentNS, ns)
+		s.UploadReceipts = append(s.UploadReceipts, packetEvent{i, ns, ns + 100})
+	}
+	for _, lost := range []int{0, 5, 6, 100} {
+		s.UploadReceipts = s.UploadReceipts[:spec.n-lost]
+		r := report.NewResult()
+		stop, err := recordStep(&r, spec, s, "upload", "UDP upload 1 Mbps")
+		if err != nil || stop != (lost > 5) || r.Metrics["steps.upload.1.loss_pct"] != float64(lost) {
+			t.Fatalf("lost %d: stop=%v err=%v metrics=%v", lost, stop, err, r.Metrics)
+		}
+		if rate, ok := r.Metrics["steps.upload.1.received_mbps"]; !ok || math.Abs(rate-float64(100-lost)/100) > 1e-9 {
+			t.Fatalf("lost %d: received %v Mbps", lost, rate)
+		}
+	}
+}
+
 func TestUDPSenderShortfallIsNotLoss(t *testing.T) {
 	r := report.NewResult()
 	spec := stageSpec{rate: 1, size: 1200, n: 100, duration: time.Second, up: true}

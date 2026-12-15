@@ -31,7 +31,7 @@ func (b *socketBuffer) request(size int, set func(int) error) {
 }
 
 func configureBuffers(conn *net.UDPConn, receive, send bool) *socketBuffers {
-	b := &socketBuffers{LinuxDoubled: runtime.GOOS == "linux"}
+	b := &socketBuffers{LinuxDoubled: runtime.GOOS == "linux" || runtime.GOOS == "android"}
 	if receive {
 		b.Receive.request(4<<20, conn.SetReadBuffer)
 	}
@@ -72,10 +72,10 @@ func (b *socketBuffers) report(r *report.Result, side string) {
 	}
 	check := func(name string, buf socketBuffer) {
 		if buf.SetOK != nil && !*buf.SetOK {
-			warn(fmt.Sprintf("UDP %s %s buffer: failed to set %d bytes", side, name, buf.RequestedBytes))
+			warn(fmt.Sprintf("%s %s buffer: failed to set %d B", side, name, buf.RequestedBytes))
 		}
 		if buf.KernelBytes == nil {
-			warn(fmt.Sprintf("UDP %s %s buffer: kernel size unavailable", side, name))
+			warn(fmt.Sprintf("%s %s buffer: kernel size unavailable", side, name))
 			return
 		}
 		// Linux doubles the (possibly capped) request for bookkeeping.
@@ -84,7 +84,7 @@ func (b *socketBuffers) report(r *report.Result, side string) {
 			expected *= 2
 		}
 		if buf.SetOK != nil && *buf.SetOK && *buf.KernelBytes < expected {
-			warn(fmt.Sprintf("UDP %s %s buffer: kernel reports %d bytes, below %d expected for a %d-byte request", side, name, *buf.KernelBytes, expected, buf.RequestedBytes))
+			warn(fmt.Sprintf("%s %s buffer: requested %d B, kernel reported %d B", side, name, buf.RequestedBytes, *buf.KernelBytes))
 		}
 	}
 	check("receive", b.Receive)

@@ -28,8 +28,9 @@ func TestRenderMeasuredValues(t *testing.T) {
 			"baseline.1200.download.loss_pct": 0, "baseline.1200.upload.loss_pct": 0.4,
 			"baseline.1200.rtt_p50_ms": 12, "baseline.1200.rtt_p95_ms": 30,
 			"baseline.1200.download.absolute_ipdv_p95_ms": 1.25, "baseline.1200.upload.absolute_ipdv_p95_ms": 2.75,
-			"steps.download.highest_tested_rate_at_1pct_loss_mbps": 50,
-			"steps.upload.highest_tested_rate_at_1pct_loss_mbps":   10,
+			"steps.download.10.sent": 100, "steps.download.10.received_mbps": 9.99, "steps.download.10.loss_pct": 0,
+			"steps.upload.10.sent": 100, "steps.upload.10.received_mbps": 6.57, "steps.upload.10.loss_pct": 0,
+			"steps.download.25.sent": 100, "steps.download.25.received_mbps": 0, "steps.download.25.loss_pct": 100,
 		}},
 		"throughput": {Metrics: map[string]float64{
 			"baseline.p50_ms": 11, "baseline.p95_ms": 20, "baseline.failure_pct": 0,
@@ -37,7 +38,9 @@ func TestRenderMeasuredValues(t *testing.T) {
 			"download.parallel.mean_mbps": 95, "upload.parallel.mean_mbps": 40,
 			"full_duplex.download.mean_mbps": 25, "full_duplex.upload.mean_mbps": 10,
 			"full_duplex.loaded_tcp.p95_delta_ms": -1, "full_duplex.loaded_tcp.recovery_time_ms": 250,
-			"full_duplex.loaded_udp.loss_pct": 0, "full_duplex.download.tcp_retransmitted_bytes_pct": 0.15,
+			"upload.single.loaded_udp.timeout_pct": 100,
+			"full_duplex.loaded_udp.timeout_pct":   0, "full_duplex.loaded_udp.rtt_p95_ms": 1696.07,
+			"full_duplex.download.tcp_retransmitted_bytes_pct":  0.15,
 			"full_duplex.upload.tcp_retransmitted_segments_pct": 0.25,
 		}},
 		"https": {Metrics: map[string]float64{
@@ -49,10 +52,11 @@ func TestRenderMeasuredValues(t *testing.T) {
 	out := render(t, r,
 		"TCP Handshake Median 10.00 ms P95 15.00 ms Mean absolute variation 0.12 ms Failure rate 0.00%",
 		"UDP Payload Download loss Upload loss Median RTT P95 RTT", "1200 B 0.00% 0.40% 12.00 ms 30.00 ms",
-		"Highest qualifying rate Download Upload ≤1% loss 50.00 Mbps 10.00 Mbps",
+		"UDP Throughput Target Download Loss Upload Loss 10 Mbps 9.99 Mbps 0.00% 6.57 Mbps 0.00% 25 Mbps 0.00 Mbps 100.00% N/A N/A Throughput",
 		"Throughput Mode Download Upload Single stream 30.00 Mbps 12.00 Mbps 4 streams 95.00 Mbps 40.00 Mbps Full duplex 25.00 Mbps 10.00 Mbps",
-		"Under Load Mode TCP P95 change UDP echo loss TCP retransmission",
-		"Full duplex -1.00 ms 0.00% Down 0.15% Up N/A",
+		"Under Load Mode TCP P95 change UDP RTT P95 UDP timeout (2s)",
+		"Single-stream upload N/A N/A 100.00%",
+		"Full duplex -1.00 ms 1696.07 ms 0.00%",
 		"HTTPS Median cold TTFB 51.00 ms P95 cold TTFB 79.00 ms Cold failure rate 1.00% Parallel load time 410.00 ms")
 	if strings.Contains(out, "Diagnostics") || strings.Contains(out, "0.25%") || strings.Contains(out, "example.org") || strings.Contains(out, "Recovery") {
 		t.Errorf("unexpected summary detail:\n%s", out)

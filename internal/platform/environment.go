@@ -176,16 +176,16 @@ func (m *Monitor) Snapshot() Environment {
 	e := m.env
 	e.Flags = append([]string(nil), e.Flags...)
 	if e.PeakCPUPercent != nil && *e.PeakCPUPercent >= 90 {
-		e.Flags = append(e.Flags, "system CPU >=90%; throughput may be CPU limited")
+		e.Flags = append(e.Flags, fmt.Sprintf("peak system CPU: %.1f%%", *e.PeakCPUPercent))
 	}
 	if e.MaxCoreEquivalentPct != nil && *e.MaxCoreEquivalentPct >= 95 {
-		e.Flags = append(e.Flags, "process reached >=0.95 CPU cores; check for CPU bottleneck")
+		e.Flags = append(e.Flags, fmt.Sprintf("peak process CPU: %.2f cores", *e.MaxCoreEquivalentPct/100))
 	}
 	if e.PreflightMbps != nil && *e.PreflightMbps > 5 {
-		e.Flags = append(e.Flags, "initial interface traffic >5 Mbps; possible other traffic")
+		e.Flags = append(e.Flags, fmt.Sprintf("initial interface traffic: %.2f Mbps", *e.PreflightMbps))
 	}
 	if e.ReceiveErrors != nil && (*e.ReceiveErrors > 0 || *e.TransmitErrors > 0) {
-		e.Flags = append(e.Flags, "interface reported errors or drops")
+		e.Flags = append(e.Flags, fmt.Sprintf("interface errors or drops: %d received, %d sent", *e.ReceiveErrors, *e.TransmitErrors))
 	}
 	return e
 }
