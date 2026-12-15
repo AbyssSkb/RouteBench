@@ -59,7 +59,7 @@ func Routes(ctx context.Context, s *Server, p Policy) http.Handler {
 	})
 	throughput.Register(s.Mux, func() *throughput.State {
 		if a := g.current(); a != nil {
-			return &a.bulk
+			return &a.transfer
 		}
 		return nil
 	})

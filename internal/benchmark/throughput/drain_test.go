@@ -34,12 +34,12 @@ func TestDrainProgressAndVerification(t *testing.T) {
 				p := protocol.Plan{Warmup: time.Second, Window: time.Second, Bin: time.Second}
 				epoch := time.Now()
 				go func() {
-					if err := bulkExpect(peer, 'G'); err != nil {
+					if err := expectFrame(peer, 'G'); err != nil {
 						t.Error(err)
 						return
 					}
 					peer.Write([]byte{'A'})
-					block := make([]byte, bulkBlock+1)
+					block := make([]byte, blockSize+1)
 					peer.Write(block)
 					time.Sleep(time.Second)
 					peer.Write(block)
@@ -55,16 +55,16 @@ func TestDrainProgressAndVerification(t *testing.T) {
 						return
 					}
 					peer.Write([]byte{1})
-					if err := bulkExpect(peer, 'D'); err != nil {
+					if err := expectFrame(peer, 'D'); err != nil {
 						t.Error(err)
 						return
 					}
 					if test.finish {
-						json.NewEncoder(peer).Encode(bulkTx{Bytes: int64(test.blocks+2) * bulkBlock})
+						json.NewEncoder(peer).Encode(senderStats{Bytes: int64(test.blocks+2) * blockSize})
 					}
 					peer.Close()
 				}()
-				var s bulkStream
+				var s stream
 				err := s.run(conn, epoch, p, true)
 				if time.Since(epoch) != test.elapsed || s.Verified != test.finish || (err == nil) != test.finish || s.FailurePhase != test.phase {
 					t.Fatalf("elapsed %s, stream %+v, error %v", time.Since(epoch), s, err)
@@ -72,7 +72,7 @@ func TestDrainProgressAndVerification(t *testing.T) {
 				if s.Timeout != (test.phase == "drain") || errors.Is(err, os.ErrDeadlineExceeded) != s.Timeout {
 					t.Fatalf("incorrect timeout classification: %+v", s)
 				}
-				if s.Rx.Bins[0] != bulkBlock || s.Rx.Bytes != int64(2+test.blocks)*bulkBlock {
+				if s.Rx.Bins[0] != blockSize || s.Rx.Bytes != int64(2+test.blocks)*blockSize {
 					t.Fatalf("drain changed goodput or lost evidence: %+v", s.Rx)
 				}
 			})
@@ -81,13 +81,13 @@ func TestDrainProgressAndVerification(t *testing.T) {
 }
 
 func TestPartialTransferRates(t *testing.T) {
-	ok := bulkStream{Verified: true, Rx: bulkRx{Bins: []int64{125000}}}
-	bad := bulkStream{FailurePhase: "summary", Rx: ok.Rx}
+	ok := stream{Verified: true, Rx: receiverStats{Bins: []int64{125000}}}
+	bad := stream{FailurePhase: "summary", Rx: ok.Rx}
 	r := report.NewResult()
-	duplex := bulkTrial{Stage: "full_duplex", Down: []bulkStream{ok}, Up: []bulkStream{bad}}
+	duplex := trial{Stage: "full_duplex", Down: []stream{ok}, Up: []stream{bad}}
 	duplex.recordRates(&r, "Full duplex", time.Second)
-	parallel := bulkTrial{Stage: "download.parallel", Down: []bulkStream{ok, bad, ok, ok}}
-	parallel.recordRates(&r, "Four-stream download", time.Second)
+	parallel := trial{Stage: "download.parallel", Down: []stream{ok, bad, ok, ok}}
+	parallel.recordRates(&r, "4-stream download", time.Second)
 	for _, k := range []string{"full_duplex.download", "download.parallel.streams.0", "download.parallel.streams.2", "download.parallel.streams.3"} {
 		if r.Metrics[k+".mean_mbps"] != 1 {
 			t.Errorf("lost verified result for %s", k)

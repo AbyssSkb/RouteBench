@@ -76,7 +76,7 @@ func (p *Progress) draw() {
 		ending = ""
 	}
 	p.clear()
-	fmt.Fprintf(p.out, "%s  %s%s  %02d:%02d%s", now.Format("15:04:05"), label, suffix, elapsed/60, elapsed%60, ending)
+	fmt.Fprintf(p.out, "%s%s  %02d:%02d%s", label, suffix, elapsed/60, elapsed%60, ending)
 }
 func (p *Progress) Begin(label string, total int) {
 	if p == nil {

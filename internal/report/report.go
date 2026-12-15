@@ -54,9 +54,14 @@ func nested(metrics map[string]float64) map[string]any {
 	return root
 }
 
+type host struct {
+	platform.HostStats
+	StartedAt time.Time `json:"started_at"`
+}
+
 type environment struct {
-	Client platform.Environment `json:"client,omitzero"`
-	Server platform.Environment `json:"server,omitzero"`
+	Client host `json:"client,omitzero"`
+	Server host `json:"server,omitzero"`
 }
 
 type phaseDiagnostics struct {
@@ -74,12 +79,14 @@ type diagnostics struct {
 // WriteJSON shares the original samples with the encoder; the UDP timelines
 // can be much larger than all of the computed metrics together.
 func (r Report) WriteJSON(w io.Writer) error {
-	env := environment{r.Client, r.Server}
+	env := environment{
+		Client: host{r.Client.HostStats, r.Client.Started},
+		Server: host{r.Server.HostStats, r.Server.Started},
+	}
 	diag := diagnostics{
-		Session: r.Problems, Client: env.Client.Flags, Server: env.Server.Flags,
+		Session: r.Problems, Client: r.Client.Flags, Server: r.Server.Flags,
 		Phases: make(map[string]phaseDiagnostics),
 	}
-	env.Client.Flags, env.Server.Flags = nil, nil
 	metrics := make(map[string]map[string]any, len(r.Phases))
 	samples := make(map[string]any, len(r.Phases))
 	for name, phase := range r.Phases {
@@ -101,9 +108,9 @@ func (r Report) WriteJSON(w io.Writer) error {
 		Target        string                    `json:"target"`
 		Endpoint      string                    `json:"endpoint"`
 		SourceID      string                    `json:"source_id,omitempty"`
-		Started       time.Time                 `json:"started"`
-		Finished      time.Time                 `json:"finished"`
-		LimitBytes    int64                     `json:"limit_bytes"`
+		Started       time.Time                 `json:"started_at"`
+		Finished      time.Time                 `json:"finished_at"`
+		LimitBytes    int64                     `json:"payload_limit_bytes"`
 		PayloadBytes  int64                     `json:"payload_bytes"`
 		Plan          protocol.Plan             `json:"plan"`
 		Environment   environment               `json:"environment"`

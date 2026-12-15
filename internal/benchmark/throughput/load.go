@@ -16,13 +16,13 @@ import (
 
 // A reply arriving after the stage belongs to the stage in which it was sent.
 type echoPoint struct {
-	Sent     time.Time     `json:"sent"`
+	Sent     time.Time     `json:"sent_at"`
 	Duration time.Duration `json:"duration_ns"`
 }
 type loadPeriod struct {
 	Stage string    `json:"stage"`
-	Start time.Time `json:"start"`
-	End   time.Time `json:"end"`
+	Start time.Time `json:"started_at"`
+	End   time.Time `json:"finished_at"`
 	label string
 }
 

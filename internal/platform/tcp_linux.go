@@ -6,7 +6,7 @@ import (
 	"unsafe"
 )
 
-func bulkSocketInfo(fd uintptr) *TCPCounters {
+func tcpSocketInfo(fd uintptr) *TCPCounters {
 	// Linux UAPI struct tcp_info extends the frozen syscall.TCPInfo.
 	// Check optlen; older kernels expose segment counters but not byte counts.
 	var info [216]byte

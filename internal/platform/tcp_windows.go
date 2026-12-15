@@ -5,7 +5,7 @@ import (
 	"syscall"
 )
 
-func bulkSocketInfo(fd uintptr) *TCPCounters {
+func tcpSocketInfo(fd uintptr) *TCPCounters {
 	// mstcpip.h: _WSAIORW(IOC_VENDOR,39), TCP_INFO_v0 (Win10 1703+).
 	const sioTCPInfo = 0xd8000027
 	var infoVersion [4]byte

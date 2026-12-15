@@ -14,18 +14,23 @@ import (
 )
 
 type Environment struct {
-	OS                   string    `json:"os"`
-	Arch                 string    `json:"arch"`
-	Interface            string    `json:"interface"`
-	CPUs                 int       `json:"cpus"`
-	Started              time.Time `json:"started"`
-	Samples              int       `json:"samples"`
-	PeakCPUPercent       *float64  `json:"peak_cpu_pct,omitempty"`
-	MaxCoreEquivalentPct *float64  `json:"max_core_equivalent_pct,omitempty"`
-	PreflightMbps        *float64  `json:"preflight_mbps,omitempty"`
-	ReceiveErrors        *uint64   `json:"receive_errors,omitempty"`
-	TransmitErrors       *uint64   `json:"transmit_errors,omitempty"`
-	Flags                []string  `json:"flags,omitempty"`
+	HostStats
+	Started time.Time `json:"started"`
+	Flags   []string  `json:"flags,omitempty"`
+}
+
+// HostStats contains the measurements shared by session snapshots and reports.
+type HostStats struct {
+	OS                   string   `json:"os"`
+	Arch                 string   `json:"arch"`
+	Interface            string   `json:"interface"`
+	CPUs                 int      `json:"cpus"`
+	Samples              int      `json:"samples"`
+	PeakCPUPercent       *float64 `json:"peak_cpu_pct,omitempty"`
+	MaxCoreEquivalentPct *float64 `json:"max_core_equivalent_pct,omitempty"`
+	PreflightMbps        *float64 `json:"preflight_mbps,omitempty"`
+	ReceiveErrors        *uint64  `json:"receive_errors,omitempty"`
+	TransmitErrors       *uint64  `json:"transmit_errors,omitempty"`
 }
 
 type Monitor struct {
@@ -100,7 +105,8 @@ func Outbound(peer string, d *net.Dialer) (string, string) {
 func Observe(ctx context.Context, peer string, d *net.Dialer, stop context.CancelCauseFunc) *Monitor {
 	name, local := Outbound(peer, d)
 	now := time.Now()
-	m := &Monitor{stop: stop, local: local, peer: peer, start: now, last: now, env: Environment{Interface: name, OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), Started: now.UTC()}, cpu: processSeconds(), initial: link(name)}
+	host := HostStats{Interface: name, OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU()}
+	m := &Monitor{stop: stop, local: local, peer: peer, start: now, last: now, env: Environment{HostStats: host, Started: now.UTC()}, cpu: processSeconds(), initial: link(name)}
 	m.dialer = d
 	m.idle, m.total = systemTimes()
 	if name == "" {

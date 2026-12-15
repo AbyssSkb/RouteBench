@@ -24,7 +24,7 @@ import (
 type session struct {
 	protocol.Session
 	udp         udp.State
-	bulk        throughput.State
+	transfer    throughput.State
 	idle        *time.Timer
 	lastRequest time.Time
 }
@@ -92,7 +92,7 @@ func (g *gate) admit(parent context.Context, ip string) (protocol.Envelope, erro
 	take := func(n int64) bool { return account.take(ctx, cancel, n) }
 	a := &session{Session: protocol.Session{Context: ctx, Token: hex.EncodeToString(key[:]), IP: ip, Plan: g.svc.Plan, Take: take}}
 	a.udp.Session = &a.Session
-	a.bulk.Session = &a.Session
+	a.transfer.Session = &a.Session
 	// Revoke the session if the server itself changes route or is suspended.
 	g.active = a
 	g.cancel = cancel

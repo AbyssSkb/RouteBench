@@ -38,7 +38,7 @@ type webRun struct {
 	Cold       []webSample `json:"cold"`
 	Reuse      *webSample  `json:"reuse,omitempty"`
 	Parallel   []webSample `json:"parallel,omitempty"`
-	ParallelMS float64     `json:"parallel_ms,omitempty"`
+	ParallelMS float64     `json:"parallel_load_time_ms,omitempty"`
 }
 
 // A transport may open exactly one socket. Neither reconnection after GOAWAY
@@ -284,7 +284,7 @@ func (w webRun) report() report.Result {
 	}
 	webStats(m, "parallel", w.Parallel)
 	if len(w.Parallel) == ParallelRequests && m["parallel.failures"] == 0 {
-		m["parallel.load_ms"] = w.ParallelMS
+		m["parallel.load_time_ms"] = w.ParallelMS
 	}
 	return r
 }

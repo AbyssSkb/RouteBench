@@ -18,21 +18,25 @@ The measured path includes both hosts, the client's access link, NAT and transit
 
 1  TCP: %d new connections, %s spacing, 5s timeout. Failure includes timeout
    and reset. Latency and strict >250/500/1000 ms shares use successes only.
-   Nearest-rank Pq = sorted[ceil(n*q)-1]. Variation is the mean absolute change
+   Nearest-rank Pq = sorted[ceil(n*q)-1]. Mean absolute variation uses changes
    across consecutive successes, not across gaps. Zero failures gives a
    one-sided iid upper 95%% bound of 1-0.05^(1/n); correlated loss can be worse.
 2  UDP: %d datagrams per direction and size (64,512,1200 bytes), %s spacing.
    Independent sequence spaces, not inferred one-way latency. Separate steps
    at 1/5/10/25/50/100 Mbps for %s per direction; no extrapolation above 100.
+   The highest qualifying rate is a tested target, not link capacity. It must
+   meet the loss limit, reach at least 95%% of the target at the sender, and
+   have no detected send buffer errors or receive socket drops.
    Raw UDP samples record buffer requests and kernel readbacks where available.
    Linux reports doubled buffer values, not usable payload capacity.
 3  Throughput: independent TLS/TCP streams, down x1, up x1, down x4, up x4, duplex.
    %s warm-up, %s measured in %s bins. Goodput excludes protocol overhead.
-   TCP retransmission counters span sender warm-up, measurement and drain.
+   TCP retransmission is the percentage of bytes retransmitted by the sender
+   across warm-up, measurement and drain. JSON also reports segment ratios.
    Drain allows 10s of receive inactivity and is capped at 30s after the window.
    Verified streams survive peer failures; incomplete groups have no aggregate.
    Raw streams with verified=false are diagnostic only, not measured rates.
-   Loaded delay is compared with idle delay, not inferred from bandwidth.
+   TCP P95 change is loaded handshake P95 minus idle handshake P95.
    UDP loss under load is round-trip echo loss, not directional loss.
 4  HTTPS: %d cold TLS 1.3 HTTP/2 requests, then connection reuse and a burst
    of 20 resources. This is an origin benchmark, not a third-party proxy test.

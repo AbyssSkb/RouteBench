@@ -63,7 +63,7 @@ func TestExplicitCARejectsUntrustedServer(t *testing.T) {
 	}
 	if conn, err := throughput.OpenStream(t.Context(), c, 0, 0); err == nil {
 		conn.Close()
-		t.Fatal("untrusted bulk connection")
+		t.Fatal("untrusted throughput connection")
 	}
 	https.Measure(t.Context(), c)
 	if hits.Load() != 0 {

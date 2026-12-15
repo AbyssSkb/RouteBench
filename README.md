@@ -43,7 +43,7 @@ By default, TLS encrypts the connection but does not verify the server's identit
 
 ## Results
 
-The terminal shows live progress, then summarizes TCP, UDP, throughput, performance under load, and HTTPS. Diagnostics appear only for warnings or errors. The JSON report separates `metrics`, `samples`, `environment`, and `diagnostics`. For example, to read single-stream download speed in Mbps:
+The terminal shows the destination IP and port, live progress, and a summary. Diagnostics appear only for warnings or errors. The JSON report keeps the original target and separates `metrics`, `samples`, `environment`, and `diagnostics`. For example, to read single-stream download speed in Mbps:
 
 ```sh
 ./routebench run -out - VPS_IP | jq '.metrics.throughput.download.single.mean_mbps'

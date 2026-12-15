@@ -12,14 +12,14 @@ import (
 )
 
 const (
-	udpLoadTick    = 100 * time.Millisecond
-	udpLoadCount   = 3000
-	udpLoadTimeout = 2 * time.Second
+	loadTick    = 100 * time.Millisecond
+	loadCount   = 3000
+	loadTimeout = 2 * time.Second
 )
 
 // Emitting callbacks in send order makes a loss indistinguishable from a
 // slow reply until its deadline. The timestamp always denotes the send.
-func LoadEcho(ctx context.Context, c *benchmark.Client, sample func(time.Time, time.Duration)) error {
+func LoadEcho(ctx context.Context, c *benchmark.Client, record func(time.Time, time.Duration)) error {
 	addr, err := net.ResolveUDPAddr("udp4", c.Addr)
 	if err != nil {
 		return err
@@ -31,10 +31,10 @@ func LoadEcho(ctx context.Context, c *benchmark.Client, sample func(time.Time, t
 	defer conn.Close()
 	var id [16]byte
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	proof, err := bind(ctx, c, udpStages, conn, &id, nil)
+	proof, err := bind(ctx, c, stageCount, conn, &id, nil)
 	origin := time.Now()
 	if err == nil {
-		err = exchange(ctx, c, conn, udpSpec{}, id, proof, origin, nil)
+		err = exchange(ctx, c, conn, stageSpec{}, id, proof, origin, nil)
 	}
 	stop()
 	if ctx.Err() != nil {
@@ -47,7 +47,7 @@ func LoadEcho(ctx context.Context, c *benchmark.Client, sample func(time.Time, t
 		sent time.Time
 		rtt  time.Duration
 	}
-	probes := make([]probe, 0, udpLoadCount)
+	probes := make([]probe, 0, loadCount)
 	var b [65]byte
 	next := time.Now()
 	first := 0
@@ -55,35 +55,35 @@ func LoadEcho(ctx context.Context, c *benchmark.Client, sample func(time.Time, t
 		now := time.Now()
 		for first < len(probes) {
 			p := probes[first]
-			if p.rtt == 0 && now.Sub(p.sent) < udpLoadTimeout {
+			if p.rtt == 0 && now.Sub(p.sent) < loadTimeout {
 				break
 			}
-			sample(p.sent, p.rtt)
+			record(p.sent, p.rtt)
 			first++
 		}
 		if ctx.Err() != nil && first == len(probes) {
 			return nil
 		}
 		if ctx.Err() == nil && !now.Before(next) {
-			if len(probes) == udpLoadCount {
+			if len(probes) == loadCount {
 				return errors.New("load UDP probe limit reached")
 			}
 			copy(b[:], id[:])
-			b[16] = udpUp
+			b[16] = uploadPacket
 			binary.BigEndian.PutUint32(b[17:], uint32(len(probes)))
-			rand.Read(b[udpHeader:64])
+			rand.Read(b[headerSize:64])
 			sent := time.Now()
 			binary.BigEndian.PutUint64(b[21:], uint64(sent.Sub(origin)))
-			if err := conn.SetWriteDeadline(sent.Add(udpLoadTick)); err != nil {
+			if err := conn.SetWriteDeadline(sent.Add(loadTick)); err != nil {
 				return err
 			}
 			if _, err := conn.Write(b[:64]); err != nil {
 				return err
 			}
 			probes = append(probes, probe{sent: sent})
-			next = next.Add(udpLoadTick)
+			next = next.Add(loadTick)
 			if !next.After(sent) {
-				next = sent.Add(udpLoadTick)
+				next = sent.Add(loadTick)
 			}
 		}
 		deadline := next
@@ -91,7 +91,7 @@ func LoadEcho(ctx context.Context, c *benchmark.Client, sample func(time.Time, t
 			if first == len(probes) {
 				return nil
 			}
-			deadline = probes[first].sent.Add(udpLoadTimeout)
+			deadline = probes[first].sent.Add(loadTimeout)
 		}
 		if err := conn.SetReadDeadline(deadline); err != nil {
 			return err
@@ -104,16 +104,16 @@ func LoadEcho(ctx context.Context, c *benchmark.Client, sample func(time.Time, t
 			return err
 		}
 		received := time.Now()
-		if n != 64 || [16]byte(b[:16]) != id || b[16] != udpEcho {
+		if n != 64 || [16]byte(b[:16]) != id || b[16] != echoPacket {
 			continue
 		}
-		e := udpDecode(b[:], received.Sub(origin))
+		e := decode(b[:], received.Sub(origin))
 		if e.Seq < first || e.Seq >= len(probes) {
 			continue
 		}
 		p := &probes[e.Seq]
 		rtt := received.Sub(p.sent)
-		if p.rtt == 0 && rtt <= udpLoadTimeout && e.SentNS == p.sent.Sub(origin).Nanoseconds() {
+		if p.rtt == 0 && rtt <= loadTimeout && e.SentNS == p.sent.Sub(origin).Nanoseconds() {
 			p.rtt = rtt
 		}
 	}

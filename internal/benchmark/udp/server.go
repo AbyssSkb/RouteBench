@@ -21,23 +21,23 @@ type State struct {
 	*protocol.Session
 	mu    sync.Mutex
 	next  int
-	trial *udpTrial
+	trial *trial
 }
 
 type server struct {
 	udp     *net.UDPConn
-	buffers *udpBuffers
+	buffers *socketBuffers
 	current func() *State
 }
 
 func Register(ctx context.Context, mux *http.ServeMux, conn *net.UDPConn, current func() *State) {
 	s := &server{udp: conn, current: current, buffers: configureBuffers(conn, true, false)}
-	mux.HandleFunc("/udp/open", s.udpOpen)
-	mux.HandleFunc("/udp/run", s.udpRun)
-	mux.HandleFunc("/udp/result", s.udpResult)
+	mux.HandleFunc("/udp/open", s.open)
+	mux.HandleFunc("/udp/run", s.run)
+	mux.HandleFunc("/udp/result", s.result)
 	drops := platform.EnableUDPDrops(s.udp)
 	go func() {
-		var b [udpPayload + 1]byte
+		var b [payloadSize + 1]byte
 		var oob [64]byte
 		for ctx.Err() == nil {
 			n, m, _, peer, err := s.udp.ReadMsgUDPAddrPort(b[:], oob[:])
@@ -48,14 +48,14 @@ func Register(ctx context.Context, mux *http.ServeMux, conn *net.UDPConn, curren
 				continue
 			}
 			now := time.Now()
-			if n != udpHelloSize && (n < udpSizes[0] || n > udpPayload) {
+			if n != helloSize && (n < payloadSizes[0] || n > payloadSize) {
 				continue
 			}
 			a := s.current()
 			if a == nil || a.Context.Err() != nil {
 				continue
 			}
-			if reply := a.udpReceive(b[:n], peer, now, drops, platform.UDPDropCount(oob[:m])); reply {
+			if reply := a.receive(b[:n], peer, now, drops, platform.UDPDropCount(oob[:m])); reply {
 				// The only responses are a bounded, equal-size challenge and one
 				// echo per selected validated sequence number, both to that exact peer.
 				_, _ = s.udp.WriteToUDPAddrPort(b[:n], peer)
@@ -64,7 +64,7 @@ func Register(ctx context.Context, mux *http.ServeMux, conn *net.UDPConn, curren
 	}()
 }
 
-func (a *State) udpReceive(b []byte, peer netip.AddrPort, now time.Time, drops bool, count uint32) bool {
+func (a *State) receive(b []byte, peer netip.AddrPort, now time.Time, drops bool, count uint32) bool {
 	u := a
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -72,38 +72,38 @@ func (a *State) udpReceive(b []byte, peer netip.AddrPort, now time.Time, drops b
 	if t == nil || t.id != [16]byte(b[:16]) || now.After(t.expires) {
 		return false
 	}
-	if n := len(b); n == udpHelloSize {
-		if !t.start.IsZero() || t.attempts >= udpAttempts || peer.Addr().String() != a.IP || [16]byte(b[16:]) != [16]byte{} {
+	if n := len(b); n == helloSize {
+		if !t.start.IsZero() || t.attempts >= challengeAttempts || peer.Addr().String() != a.IP || [16]byte(b[16:]) != [16]byte{} {
 			return false
 		}
 		if t.attempts == 0 {
 			t.peer = peer
 			t.data.Drops.init(drops, count)
 		}
-		if peer != t.peer || !a.Take(2*udpHelloSize) {
+		if peer != t.peer || !a.Take(2*helloSize) {
 			return false
 		}
 		t.attempts++
 		copy(b[16:], t.challenge[:])
 		return true
 	}
-	if t.start.IsZero() || now.Before(t.start) || peer != t.peer || !t.spec.up || len(b) != t.spec.size || b[16] != udpUp {
+	if t.start.IsZero() || now.Before(t.start) || peer != t.peer || !t.spec.up || len(b) != t.spec.size || b[16] != uploadPacket {
 		return false
 	}
-	event := udpDecode(b, now.Sub(t.start))
+	event := decode(b, now.Sub(t.start))
 	if event.Seq >= t.spec.n {
 		return false
 	}
 	if t.load {
 		// Do not let a verified peer spend five minutes of probes in a burst.
-		if event.Seq > int(now.Sub(t.start)/udpLoadTick)+2 || t.echoed[event.Seq] {
+		if event.Seq > int(now.Sub(t.start)/loadTick)+2 || t.echoed[event.Seq] {
 			return false
 		}
 		if !a.Take(int64(2 * len(b))) {
 			return false
 		}
 		t.echoed[event.Seq] = true
-		b[16] = udpEcho
+		b[16] = echoPacket
 		return true
 	}
 	if len(t.data.UploadReceipts) >= 2*t.spec.n {
@@ -115,17 +115,17 @@ func (a *State) udpReceive(b []byte, peer netip.AddrPort, now time.Time, drops b
 	}
 	t.data.UploadReceipts = append(t.data.UploadReceipts, event)
 	t.data.Drops.sample(count)
-	if t.echoed == nil || event.Seq%udpEchoEvery != 0 || t.echoed[event.Seq] || !a.Take(int64(len(b))) {
+	if t.echoed == nil || event.Seq%echoEvery != 0 || t.echoed[event.Seq] || !a.Take(int64(len(b))) {
 		return false
 	}
 	t.echoed[event.Seq] = true
-	b[16] = udpEcho
+	b[16] = echoPacket
 	return true
 }
 
 // Recheck the session identity when acquiring current: a session can expire
 // between the outer HTTPS middleware and the handler.
-func (s *server) udpSession(w http.ResponseWriter, r *http.Request) *State {
+func (s *server) session(w http.ResponseWriter, r *http.Request) *State {
 	a := s.current()
 	if a == nil || a.Context.Err() != nil || r.Header.Get("Authorization") != "Bearer "+a.Token {
 		http.Error(w, "expired session", http.StatusUnauthorized)
@@ -135,25 +135,25 @@ func (s *server) udpSession(w http.ResponseWriter, r *http.Request) *State {
 	return a
 }
 
-func (s *server) udpOpen(w http.ResponseWriter, r *http.Request) {
-	a := s.udpSession(w, r)
+func (s *server) open(w http.ResponseWriter, r *http.Request) {
+	a := s.session(w, r)
 	if a == nil {
 		return
 	}
 	index, err := strconv.Atoi(r.URL.Query().Get("stage"))
-	if err != nil || index < 0 || index > udpStages {
+	if err != nil || index < 0 || index > stageCount {
 		http.Error(w, "bad UDP stage", 400)
 		return
 	}
 	u := a
 	u.mu.Lock()
 	// A congested upload may skip its remaining steps, never repeat them.
-	skipSteps := index == udpFirstDown && u.next > udpFirstUp && u.next < udpFirstDown
+	skipSteps := index == firstDownload && u.next > firstUpload && u.next < firstDownload
 	nextStage := u.trial == nil && (index == u.next || skipSteps)
 	// Opening the independent load probe abandons all remaining measurements,
 	// including an incomplete first stage. Reserve it before releasing the lock
 	// so no concurrent open can replay a stage or replace this probe.
-	load := index == udpStages && u.next <= udpStages
+	load := index == stageCount && u.next <= stageCount
 	if !nextStage && !load {
 		u.mu.Unlock()
 		http.Error(w, "out-of-order UDP stage", 409)
@@ -176,11 +176,11 @@ func (s *server) udpOpen(w http.ResponseWriter, r *http.Request) {
 		}
 		u.mu.Lock()
 	}
-	t := &udpTrial{expires: time.Now().Add(5 * time.Second), load: load}
+	t := &trial{expires: time.Now().Add(5 * time.Second), load: load}
 	if t.load {
-		t.spec = udpSpec{size: 64, n: udpLoadCount, duration: udpLoadCount * udpLoadTick, up: true}
+		t.spec = stageSpec{size: 64, n: loadCount, duration: loadCount * loadTick, up: true}
 	} else {
-		t.spec = udpStage(a.Plan, index)
+		t.spec = stageAt(a.Plan, index)
 	}
 	rand.Read(t.id[:])
 	rand.Read(t.challenge[:])
@@ -190,8 +190,8 @@ func (s *server) udpOpen(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(t.id[:])
 }
 
-func (s *server) udpRun(w http.ResponseWriter, r *http.Request) {
-	a := s.udpSession(w, r)
+func (s *server) run(w http.ResponseWriter, r *http.Request) {
+	a := s.session(w, r)
 	if a == nil {
 		return
 	}
@@ -215,7 +215,7 @@ func (s *server) udpRun(w http.ResponseWriter, r *http.Request) {
 		t.echoed = make([]bool, spec.n)
 	}
 	if spec.up && !t.load {
-		t.data.UploadReceipts = make([]udpEvent, 0, spec.n)
+		t.data.UploadReceipts = make([]packetEvent, 0, spec.n)
 	}
 	t.start = time.Now()
 	t.expires = t.start.Add(spec.duration + 15*time.Second)
@@ -224,7 +224,7 @@ func (s *server) udpRun(w http.ResponseWriter, r *http.Request) {
 	// completion marker, not an estimate of how long the peer took to send.
 	w.Header().Set("Content-Type", "application/octet-stream")
 	err := http.NewResponseController(w).Flush()
-	var sent udpTx
+	var sent transmission
 	if err == nil && spec.down {
 		sent, err = s.sendDown(r.Context(), a, t)
 	}
@@ -244,23 +244,23 @@ func (s *server) udpRun(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("ok"))
 }
 
-func (s *server) sendDown(parent context.Context, a *State, t *udpTrial) (udpTx, error) {
+func (s *server) sendDown(parent context.Context, a *State, t *trial) (transmission, error) {
 	a.mu.Lock()
 	// An open can supersede this trial while the HTTP flush is blocked.
 	if a.trial != t {
 		a.mu.Unlock()
-		return udpTx{}, context.Canceled
+		return transmission{}, context.Canceled
 	}
 	if err := s.udp.SetWriteDeadline(t.expires); err != nil {
 		a.mu.Unlock()
-		return udpTx{}, err
+		return transmission{}, err
 	}
 	ctx, cancel := context.WithDeadline(parent, t.expires)
 	stop := context.AfterFunc(a.Context, cancel)
 	t.cancel, t.done = cancel, make(chan struct{})
 	a.mu.Unlock()
 
-	sent, err := udpSend(ctx, t.spec, t.id, udpDown, t.start, func(b []byte) error {
+	sent, err := send(ctx, t.spec, t.id, downloadPacket, t.start, func(b []byte) error {
 		if !a.Take(int64(len(b))) {
 			return errors.New("UDP budget exhausted")
 		}
@@ -279,8 +279,8 @@ func (s *server) sendDown(parent context.Context, a *State, t *udpTrial) (udpTx,
 	return sent, err
 }
 
-func (s *server) udpResult(w http.ResponseWriter, r *http.Request) {
-	a := s.udpSession(w, r)
+func (s *server) result(w http.ResponseWriter, r *http.Request) {
+	a := s.session(w, r)
 	if a == nil {
 		return
 	}

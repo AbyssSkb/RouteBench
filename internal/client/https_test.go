@@ -77,7 +77,7 @@ func TestWebTruncationNotFastCompletion(t *testing.T) {
 	if _, ok := m["cold.100kib.complete.p50_ms"]; ok {
 		t.Fatal("truncated cold download contributed a latency")
 	}
-	if _, ok := m["parallel.load_ms"]; ok {
+	if _, ok := m["parallel.load_time_ms"]; ok {
 		t.Fatal("reported page completion despite missing resource")
 	}
 	if c.TLS.NextProtos[0] != "http/1.1" || c.TLS.SessionTicketsDisabled {

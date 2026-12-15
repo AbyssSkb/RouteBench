@@ -6,7 +6,7 @@ import (
 	"unsafe"
 )
 
-func bulkSocketInfo(fd uintptr) *TCPCounters {
+func tcpSocketInfo(fd uintptr) *TCPCounters {
 	// XNU tcp_connection_info (64-bit ABI), tcpi_txbytes and tcpi_txretransmitbytes.
 	const tcpConnectionInfo = 0x106
 	var info [256]byte

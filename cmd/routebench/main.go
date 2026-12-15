@@ -28,11 +28,15 @@ TLS does not verify server identity by default. Use -ca to verify the certificat
 One session can transfer several GiB. Use a dedicated endpoint without CDN, proxy or VPN.
 Use -out - for JSON on stdout. Reports contain endpoint addresses and network metadata.`
 
+var errReported = errors.New("measurement failed; see diagnostics")
+
 func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if err := execute(ctx, os.Args[1:]); err != nil {
-		fmt.Fprintln(os.Stderr, "routebench:", err)
+		if err != errReported {
+			fmt.Fprintln(os.Stderr, "routebench:", err)
+		}
 		os.Exit(1)
 	}
 }
@@ -80,7 +84,7 @@ func execute(ctx context.Context, args []string) error {
 		}
 		target := f.Arg(0)
 		resolving := progress.Start(os.Stderr)
-		resolving.Begin("Preparing connection to "+target, 0)
+		resolving.Begin("Preparing connection", 0)
 		c, e := client.New(ctx, target, roots, protocol.Standard, *pin, *iface)
 		resolving.Close()
 		if e != nil {
@@ -107,7 +111,10 @@ func execute(ctx context.Context, args []string) error {
 		if err == nil && dst != os.Stdout {
 			fmt.Fprintln(os.Stderr, "Report:", *out)
 		}
-		return errors.Join(problem, err)
+		if problem != nil && err == nil {
+			return errReported
+		}
+		return err
 	default:
 		return errors.New(usage)
 	}

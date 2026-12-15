@@ -27,10 +27,10 @@ type State struct {
 func (b *State) claim(stage, slot int) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if stage < 0 || stage >= len(bulkStages) || stage != b.stage {
+	if stage < 0 || stage >= len(stages) || stage != b.stage {
 		return false
 	}
-	spec := bulkStages[stage]
+	spec := stages[stage]
 	if slot < 0 || slot >= spec.down+spec.up || b.slots&(1<<slot) != 0 {
 		return false
 	}
@@ -88,7 +88,7 @@ func (b *State) release() {
 func (b *State) abandon(ctx context.Context, stage int) bool {
 	for {
 		b.mu.Lock()
-		if stage < 0 || stage >= len(bulkStages) || stage != b.stage {
+		if stage < 0 || stage >= len(stages) || stage != b.stage {
 			done := stage >= 0 && stage+1 == b.stage
 			b.mu.Unlock()
 			return done
@@ -127,12 +127,12 @@ func Register(mux *http.ServeMux, current func() *State) {
 		}
 		stage, e1 := strconv.Atoi(r.PathValue("stage"))
 		slot, e2 := strconv.Atoi(r.PathValue("slot"))
-		if e1 != nil || e2 != nil || r.Method != "GET" || r.TLS == nil || r.ProtoMajor != 1 || r.ProtoMinor != 1 || r.ContentLength != 0 || r.Header.Get("Connection") != "Upgrade" || r.Header.Get("Upgrade") != bulkUpgrade {
-			http.Error(w, "invalid bulk request", http.StatusBadRequest)
+		if e1 != nil || e2 != nil || r.Method != "GET" || r.TLS == nil || r.ProtoMajor != 1 || r.ProtoMinor != 1 || r.ContentLength != 0 || r.Header.Get("Connection") != "Upgrade" || r.Header.Get("Upgrade") != upgradeProtocol {
+			http.Error(w, "invalid throughput request", http.StatusBadRequest)
 			return
 		}
 		if !sess.claim(stage, slot) {
-			http.Error(w, "unexpected bulk stream", http.StatusConflict)
+			http.Error(w, "unexpected throughput stream", http.StatusConflict)
 			return
 		}
 		defer sess.release()
@@ -144,19 +144,19 @@ func Register(mux *http.ServeMux, current func() *State) {
 		defer conn.Close()
 		stop := context.AfterFunc(sess.Context, func() { conn.Close() })
 		defer stop()
-		setup, cancel := context.WithTimeout(sess.Context, bulkSetup)
+		setup, cancel := context.WithTimeout(sess.Context, setupTimeout)
 		defer cancel()
 		deadline, _ := setup.Deadline()
 		if conn.SetDeadline(deadline) != nil || setup.Err() != nil {
 			return
 		}
-		if _, err = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+bulkUpgrade+"\r\n\r\n"); err != nil {
+		if _, err = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+upgradeProtocol+"\r\n\r\n"); err != nil {
 			return
 		}
-		if err = bulkExpect(rw.Reader, 'G'); err != nil {
+		if err = expectFrame(rw.Reader, 'G'); err != nil {
 			return
 		}
-		spec := bulkStages[stage]
+		spec := stages[stage]
 		n := spec.down + spec.up
 		epoch, err := sess.barrier(setup, n)
 		if err != nil {
@@ -171,9 +171,9 @@ func Register(mux *http.ServeMux, current func() *State) {
 		}
 		var summary any
 		if slot < spec.down {
-			summary, err = bulkSend(conn, rw.Reader, epoch.Add(p.Warmup+p.Window), sess.Take)
+			summary, err = send(conn, rw.Reader, epoch.Add(p.Warmup+p.Window), sess.Take)
 		} else {
-			summary, err = bulkReceive(conn, rw.Reader, epoch, p, sess.Take)
+			summary, err = receive(conn, rw.Reader, epoch, p, sess.Take)
 		}
 		if err != nil {
 			return

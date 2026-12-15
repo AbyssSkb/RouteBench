@@ -38,7 +38,8 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 	p := progress.Start(log)
 	c.Progress = p
 	defer func() { p.Close(); c.Progress = nil }()
-	p.Begin("Starting TLS session with "+c.Addr, 0)
+	p.Note("Target: %s", c.Addr)
+	p.Begin("Starting TLS session", 0)
 	var env protocol.Envelope
 	if err = c.Control(ctx, "/start", &env); err != nil {
 		return
@@ -55,7 +56,7 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 	m := platform.Observe(ctx, peer, c.Dialer, cancel)
 	partial, warned := false, false
 	defer func() {
-		p.Begin("Closing session · checking payload usage", 0)
+		p.Begin("Closing session", 0)
 		end, cancelEnd := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancelEnd()
 		var final protocol.FinalState
@@ -93,7 +94,7 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 	if env.Plan != c.Plan {
 		return r, errors.New("incompatible test plan")
 	}
-	p.Note("%s → %s  %s  payload limit: %.2f GiB", c.Base, c.Addr, protocol.Name, float64(env.Limit)/(1<<30))
+	p.Note("Payload limit: %.4g GiB", float64(env.Limit)/(1<<30))
 	p.Begin("Checking background traffic", 0)
 	// Give both hosts one quiet interval for background traffic counters.
 	select {
@@ -136,7 +137,6 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 		}
 		if sample.Failure != "" {
 			partial = true
-			p.Note("%s: some results unavailable", phase.name)
 		}
 	}
 	if !usable {

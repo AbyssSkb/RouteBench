@@ -16,47 +16,47 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/report"
 )
 
-type bulkTrial struct {
+type trial struct {
 	Stage    string        `json:"stage"`
-	Down     []bulkStream  `json:"download,omitempty"`
-	Up       []bulkStream  `json:"upload,omitempty"`
+	Down     []stream      `json:"download,omitempty"`
+	Up       []stream      `json:"upload,omitempty"`
 	Loaded   []tcp.Attempt `json:"loaded_tcp"`
 	Recovery []tcp.Attempt `json:"recovery"`
 	DrainMS  float64       `json:"drain_ms"`
 	Failure  string        `json:"failure,omitempty"`
 }
-type bulkReport struct {
+type measurement struct {
 	RetransmissionWindow string        `json:"retransmission_window"`
 	Idle                 []tcp.Attempt `json:"baseline"`
-	Stages               []bulkTrial   `json:"stages"`
+	Stages               []trial       `json:"stages"`
 }
 
 func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(loadPeriod)) (report.Result, error) {
 	r := report.NewResult()
 	p := c.Plan
 	if p.Warmup <= 0 || p.Window <= 0 || p.Bin <= 0 || p.Window%p.Bin != 0 {
-		return r, errors.New("invalid bulk timing")
+		return r, errors.New("invalid throughput timing")
 	}
-	raw := &bulkReport{
-		Stages:               make([]bulkTrial, 0, len(bulkStages)),
+	raw := &measurement{
+		Stages:               make([]trial, 0, len(stages)),
 		RetransmissionWindow: "sender: first write through final payload acknowledgement, including warmup and drain",
 	}
 	r.Raw = raw
-	c.Progress.Begin("[3/4] Throughput · idle latency baseline", 0)
+	c.Progress.Begin("[3/4] Idle latency", 0)
 	raw.Idle = probes(ctx, c, time.Now(), min(10*time.Second, p.Window))
 	if err := ctx.Err(); err != nil {
 		return r, err
 	}
-	baseline, ok := bulkLatency(&r, "baseline", "Idle baseline", raw.Idle)
+	baseline, ok := latency(&r, "baseline", "Idle baseline", raw.Idle)
 	var duplexComplete bool
-	for i, spec := range bulkStages {
-		raw.Stages = append(raw.Stages, bulkTrial{Stage: spec.name, Down: make([]bulkStream, spec.down), Up: make([]bulkStream, spec.up)})
-		trial := &raw.Stages[i]
-		c.Progress.Begin(fmt.Sprintf("[3/4] %s · %s warm-up + %s measurement", spec.label, p.Warmup, p.Window), 0)
-		err := runStage(ctx, c, i, trial, onLoad)
-		trial.recordRates(&r, spec.label, p.Bin)
+	for i, spec := range stages {
+		raw.Stages = append(raw.Stages, trial{Stage: spec.name, Down: make([]stream, spec.down), Up: make([]stream, spec.up)})
+		run := &raw.Stages[i]
+		c.Progress.Begin("[3/4] "+spec.label, 0)
+		err := runStage(ctx, c, i, run, onLoad)
+		run.recordRates(&r, spec.label, p.Bin)
 		if err != nil {
-			trial.Failure = err.Error()
+			run.Failure = err.Error()
 			if ctx.Err() != nil || errors.Is(err, protocol.ErrSessionRejected) {
 				return r, err
 			}
@@ -65,8 +65,8 @@ func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(load
 				r.Failure += "; "
 			}
 			r.Failure += problem
-			if i+1 < len(bulkStages) {
-				advance, stop := context.WithTimeout(ctx, bulkSetup+5*time.Second)
+			if i+1 < len(stages) {
+				advance, stop := context.WithTimeout(ctx, setupTimeout+5*time.Second)
 				var ok bool
 				e := c.Control(advance, fmt.Sprintf("/bulk/abandon/%d", i), &ok)
 				stop()
@@ -80,14 +80,14 @@ func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(load
 			continue
 		}
 		loadedTCP := spec.name + ".loaded_tcp"
-		loaded, available := bulkLatency(&r, loadedTCP, spec.label+" under load", trial.Loaded)
-		bulkLatency(&r, spec.name+".recovery", spec.label+" recovery", trial.Recovery)
+		loaded, available := latency(&r, loadedTCP, spec.label+" under load", run.Loaded)
+		latency(&r, spec.name+".recovery", spec.label+" recovery", run.Recovery)
 		if ok && available {
-			r.Metrics[loadedTCP+".p95_increase_ms"] = loaded - baseline
+			r.Metrics[loadedTCP+".p95_delta_ms"] = loaded - baseline
 		}
 		if ok {
-			if t, recovered := bulkRecovery(trial.Recovery, baseline); recovered {
-				r.Metrics[loadedTCP+".recovery_ms"] = t
+			if t, recovered := recoveryTime(run.Recovery, baseline); recovered {
+				r.Metrics[loadedTCP+".recovery_time_ms"] = t
 			} else {
 				r.Warnings = append(r.Warnings, spec.label+": recovery not observed in post-load probes")
 			}
@@ -103,16 +103,16 @@ func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(load
 			continue
 		}
 		if parallel := m[dir+".parallel.mean_mbps"]; parallel > 0 {
-			m[dir+".single_vs_parallel_pct"] = 100 * single / parallel
+			m[dir+".single_to_parallel_ratio_pct"] = 100 * single / parallel
 		}
 		if duplex, ok := m["full_duplex."+dir+".mean_mbps"]; ok && duplexComplete {
-			m["full_duplex."+dir+".drop_vs_single_pct"] = 100 * (1 - duplex/single)
+			m["full_duplex."+dir+".reduction_vs_single_pct"] = 100 * (1 - duplex/single)
 		}
 	}
 	return r, nil
 }
 
-func (t *bulkTrial) stream(slot int) *bulkStream {
+func (t *trial) stream(slot int) *stream {
 	if slot < len(t.Down) {
 		return &t.Down[slot]
 	}
@@ -120,7 +120,7 @@ func (t *bulkTrial) stream(slot int) *bulkStream {
 }
 
 // A missing stream invalidates the aggregate, not its verified siblings.
-func (t *bulkTrial) recordRates(r *report.Result, label string, bin time.Duration) {
+func (t *trial) recordRates(r *report.Result, label string, bin time.Duration) {
 	switch {
 	case len(t.Down) > 0 && len(t.Up) > 0:
 		verifiedRates(r, t.Stage+".download", label+" download", t.Down, bin)
@@ -132,33 +132,33 @@ func (t *bulkTrial) recordRates(r *report.Result, label string, bin time.Duratio
 	}
 }
 
-func verifiedRates(r *report.Result, name, label string, streams []bulkStream, bin time.Duration) {
+func verifiedRates(r *report.Result, name, label string, streams []stream, bin time.Duration) {
 	complete := true
 	for i := range streams {
 		complete = complete && streams[i].Verified
 	}
 	if complete {
-		bulkRates(r, name, label, streams, bin)
+		rates(r, name, label, streams, bin)
 		return
 	}
 	for i := range streams {
 		if streams[i].Verified {
-			bulkRates(r, fmt.Sprintf("%s.streams.%d", name, i), fmt.Sprintf("%s stream %d", label, i), streams[i:i+1], bin)
+			rates(r, fmt.Sprintf("%s.streams.%d", name, i), fmt.Sprintf("%s stream %d", label, i), streams[i:i+1], bin)
 		}
 	}
 }
 
-func runStage(parent context.Context, c *benchmark.Client, stage int, trial *bulkTrial, onLoad func(loadPeriod)) error {
+func runStage(parent context.Context, c *benchmark.Client, stage int, run *trial, onLoad func(loadPeriod)) error {
 	ctx, cancel := context.WithCancelCause(parent)
 	defer cancel(nil)
-	spec := bulkStages[stage]
+	spec := stages[stage]
 	conns := make([]*tls.Conn, spec.down+spec.up)
 	var workers sync.WaitGroup
 	for i := range conns {
 		workers.Go(func() {
 			conn, err := OpenStream(ctx, c, stage, i)
 			if err != nil {
-				cancel(fmt.Errorf("stream %d: %w", i, trial.stream(i).fail("setup", err)))
+				cancel(fmt.Errorf("stream %d: %w", i, run.stream(i).fail("setup", err)))
 				return
 			}
 			conns[i] = conn
@@ -185,23 +185,23 @@ func runStage(parent context.Context, c *benchmark.Client, stage int, trial *bul
 			defer conn.Close()
 			stop := context.AfterFunc(ctx, func() { conn.NetConn().Close() })
 			defer stop()
-			if err := trial.stream(i).run(conn, epoch, p, i < spec.down); err != nil {
+			if err := run.stream(i).run(conn, epoch, p, i < spec.down); err != nil {
 				failures[i] = fmt.Errorf("stream %d: %w", i, err)
 			}
 		})
 	}
 	var probeGroup sync.WaitGroup
-	probeGroup.Go(func() { trial.Loaded = probes(ctx, c, start, p.Window) })
+	probeGroup.Go(func() { run.Loaded = probes(ctx, c, start, p.Window) })
 	onLoad(loadPeriod{Stage: spec.name, Start: start, End: end, label: spec.label})
 	workers.Wait()
 	quiet := time.Now()
-	trial.DrainMS = max(0, report.Milliseconds(quiet.Sub(end)))
+	run.DrainMS = max(0, report.Milliseconds(quiet.Sub(end)))
 	if err := errors.Join(failures...); err != nil {
 		cancel(err)
 	}
 	if ctx.Err() == nil {
-		c.Progress.Begin("[3/4] "+spec.label+" · measuring recovery time", 0)
-		trial.Recovery = probes(ctx, c, quiet, min(5*time.Second, p.Window))
+		c.Progress.Begin("[3/4] "+spec.label+" · recovery", 0)
+		run.Recovery = probes(ctx, c, quiet, min(5*time.Second, p.Window))
 	}
 	probeGroup.Wait()
 	return context.Cause(ctx)
@@ -242,7 +242,7 @@ func probes(ctx context.Context, c *benchmark.Client, start time.Time, span time
 	return a
 }
 
-func bulkLatency(r *report.Result, name, label string, a []tcp.Attempt) (float64, bool) {
+func latency(r *report.Result, name, label string, a []tcp.Attempt) (float64, bool) {
 	stats := tcp.Stats(a).Metrics
 	for _, key := range []string{"attempts", "failure_pct", "p50_ms", "p95_ms"} {
 		if x, ok := stats[key]; ok {
@@ -258,7 +258,7 @@ func bulkLatency(r *report.Result, name, label string, a []tcp.Attempt) (float64
 
 // Time from quiescence until completion of three consecutive probes no
 // slower than the idle P95. Never substitute the window length for censoring.
-func bulkRecovery(a []tcp.Attempt, baseline float64) (float64, bool) {
+func recoveryTime(a []tcp.Attempt, baseline float64) (float64, bool) {
 	run := 0
 	var complete float64
 	for _, v := range a {
@@ -276,15 +276,15 @@ func bulkRecovery(a []tcp.Attempt, baseline float64) (float64, bool) {
 	return 0, false
 }
 
-func bulkRates(r *report.Result, name, label string, streams []bulkStream, bin time.Duration) {
+func rates(r *report.Result, name, label string, streams []stream, bin time.Duration) {
 	speeds := make([]float64, len(streams[0].Rx.Bins))
 	haveBytes, haveSegments := true, true
 	var sent, retrans, segments, retransSegments uint64
-	for _, stream := range streams {
-		for i, n := range stream.Rx.Bins {
+	for _, flow := range streams {
+		for i, n := range flow.Rx.Bins {
 			speeds[i] += float64(n)
 		}
-		tcp := stream.Tx.TCP
+		tcp := flow.Tx.TCP
 		if tcp == nil || tcp.SentBytes == 0 {
 			haveBytes = false
 		} else {
@@ -326,5 +326,5 @@ func bulkRates(r *report.Result, name, label string, streams []bulkStream, bin t
 	m[prefix+"p10_mbps"] = speeds[(10*n-1)/100]
 	m[prefix+"p50_mbps"] = speeds[(50*n-1)/100]
 	m[prefix+"p90_mbps"] = speeds[(90*n-1)/100]
-	m[prefix+"variation_coefficient_pct"] = 100 * math.Sqrt(variance/float64(n)) / mean
+	m[prefix+"coefficient_of_variation_pct"] = 100 * math.Sqrt(variance/float64(n)) / mean
 }

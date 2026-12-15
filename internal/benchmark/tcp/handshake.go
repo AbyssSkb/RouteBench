@@ -50,7 +50,7 @@ func Stats(a []Attempt) report.Result {
 	m["failure_pct"] = 100 * float64(failed) / float64(len(a))
 	m["max_consecutive_failures"] = float64(longest)
 	if failed == 0 {
-		m["failure_iid_upper95_pct"] = 100 * (-math.Expm1(math.Log(.05) / float64(len(a))))
+		m["failure_iid_upper_95_pct"] = 100 * (-math.Expm1(math.Log(.05) / float64(len(a))))
 	}
 	if len(values) == 0 {
 		return r
@@ -63,7 +63,7 @@ func Stats(a []Attempt) report.Result {
 	m["max_ms"] = values[len(values)-1]
 	m["stddev_ms"] = math.Sqrt(max(0, squares/n-mean*mean))
 	if pairs > 0 {
-		m["mean_abs_delta_ms"] = diffs / float64(pairs)
+		m["mean_absolute_delta_ms"] = diffs / float64(pairs)
 	}
 	for _, p := range []int{50, 90, 95, 99} {
 		m[fmt.Sprintf("p%d_ms", p)] = values[(len(values)*p-1)/100]

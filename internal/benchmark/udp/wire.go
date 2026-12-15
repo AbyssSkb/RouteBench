@@ -12,54 +12,54 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
 )
 
-var udpSizes = [...]int{64, 512, 1200}
-var udpRates = [...]int{1, 5, 10, 25, 50, 100}
+var payloadSizes = [...]int{64, 512, 1200}
+var rates = [...]int{1, 5, 10, 25, 50, 100}
 
 const (
-	udpFirstUp   = len(udpSizes)
-	udpFirstDown = udpFirstUp + len(udpRates)
-	udpStages    = udpFirstDown + len(udpRates)
-	udpPayload   = 1200
-	udpEchoEvery = 5
-	udpHelloSize = 32
-	udpAttempts  = 3
+	firstUpload       = len(payloadSizes)
+	firstDownload     = firstUpload + len(rates)
+	stageCount        = firstDownload + len(rates)
+	payloadSize       = 1200
+	echoEvery         = 5
+	helloSize         = 32
+	challengeAttempts = 3
 	// Data header: per-stage ID, direction, zero-based sequence, monotonic offset.
-	udpHeader      = 16 + 1 + 4 + 8
-	udpUp     byte = 1
-	udpDown   byte = 2
-	udpEcho   byte = 3
+	headerSize          = 16 + 1 + 4 + 8
+	uploadPacket   byte = 1
+	downloadPacket byte = 2
+	echoPacket     byte = 3
 )
 
-type udpSpec struct {
+type stageSpec struct {
 	size, rate, n int
 	duration      time.Duration
 	up, down      bool
 }
 
-func udpStage(p protocol.Plan, index int) udpSpec {
-	if index < udpFirstUp {
-		return udpSpec{udpSizes[index], 0, p.UDPPackets, p.UDPTick * time.Duration(p.UDPPackets), true, true}
+func stageAt(p protocol.Plan, index int) stageSpec {
+	if index < firstUpload {
+		return stageSpec{payloadSizes[index], 0, p.UDPPackets, p.UDPTick * time.Duration(p.UDPPackets), true, true}
 	}
-	rate := udpRates[(index-udpFirstUp)%len(udpRates)]
-	const bits = udpPayload * 8
+	rate := rates[(index-firstUpload)%len(rates)]
+	const bits = payloadSize * 8
 	n := max(1, int((int64(rate)*p.StepTime.Nanoseconds()+bits*500)/(bits*1000)))
-	return udpSpec{udpPayload, rate, n, p.StepTime, index < udpFirstDown, index >= udpFirstDown}
+	return stageSpec{payloadSize, rate, n, p.StepTime, index < firstDownload, index >= firstDownload}
 }
 
-func (spec udpSpec) echoes() int {
+func (spec stageSpec) echoes() int {
 	if spec.rate != 0 {
 		return 0
 	}
-	return (spec.n + udpEchoEvery - 1) / udpEchoEvery
+	return (spec.n + echoEvery - 1) / echoEvery
 }
 
-type udpEvent struct {
+type packetEvent struct {
 	Seq        int   `json:"seq"`
 	SentNS     int64 `json:"sent_ns"`
 	ReceivedNS int64 `json:"received_ns"`
 }
 
-type udpTx struct {
+type transmission struct {
 	BufferErrors int     `json:"buffer_errors,omitempty"`
 	SentNS       []int64 `json:"sent_ns"`
 	DurationNS   int64   `json:"duration_ns"`
@@ -67,32 +67,32 @@ type udpTx struct {
 
 // Counters are per socket. Linux reports cumulative overflow through the last
 // delivered datagram, not drops after that datagram or earlier in the stack.
-type udpDrops struct {
+type socketDrops struct {
 	Observed *uint32 `json:"observed,omitempty"`
 	baseline uint32
 }
 
-func (d *udpDrops) init(enabled bool, initial uint32) {
+func (d *socketDrops) init(enabled bool, initial uint32) {
 	if enabled {
 		d.baseline = initial
 		d.Observed = new(uint32)
 	}
 }
-func (d *udpDrops) sample(count uint32) {
+func (d *socketDrops) sample(count uint32) {
 	if d.Observed != nil {
 		*d.Observed = count - d.baseline
 	}
 }
 
-type udpServerData struct {
-	Buffers        *udpBuffers `json:"buffers,omitempty"`
-	Download       udpTx       `json:"download"`
-	UploadReceipts []udpEvent  `json:"upload_receipts"`
-	Drops          udpDrops    `json:"drops"`
+type serverData struct {
+	Buffers        *socketBuffers `json:"buffers,omitempty"`
+	Download       transmission   `json:"download"`
+	UploadReceipts []packetEvent  `json:"upload_receipts"`
+	Drops          socketDrops    `json:"drops"`
 }
 
-type udpTrial struct {
-	spec           udpSpec
+type trial struct {
+	spec           stageSpec
 	id, challenge  [16]byte
 	attempts       int
 	peer           netip.AddrPort
@@ -102,19 +102,19 @@ type udpTrial struct {
 	finished       bool
 	load           bool
 	echoed         []bool
-	data           udpServerData
+	data           serverData
 	overflow       bool
 }
 
-func udpDecode(b []byte, elapsed time.Duration) udpEvent {
-	return udpEvent{int(binary.BigEndian.Uint32(b[17:])), int64(binary.BigEndian.Uint64(b[21:])), elapsed.Nanoseconds()}
+func decode(b []byte, elapsed time.Duration) packetEvent {
+	return packetEvent{int(binary.BigEndian.Uint32(b[17:])), int64(binary.BigEndian.Uint64(b[21:])), elapsed.Nanoseconds()}
 }
 
 // Schedule against an absolute monotonic timeline. A delayed wakeup can batch
 // packets, but a long stall must not cause an unlimited catch-up burst. A
 // skipped load slot never acquires a sequence number and is not network loss.
-func udpSend(ctx context.Context, spec udpSpec, id [16]byte, kind byte, origin time.Time, write func([]byte) error) (udpTx, error) {
-	tx := udpTx{SentNS: make([]int64, 0, spec.n)}
+func send(ctx context.Context, spec stageSpec, id [16]byte, kind byte, origin time.Time, write func([]byte) error) (transmission, error) {
+	tx := transmission{SentNS: make([]int64, 0, spec.n)}
 	b := make([]byte, spec.size)
 	copy(b, id[:])
 	b[16] = kind
@@ -147,7 +147,7 @@ func udpSend(ctx context.Context, spec udpSpec, id [16]byte, kind byte, origin t
 		if spec.rate != 0 && (time.Since(target) > 10*time.Millisecond || time.Since(start) >= spec.duration) {
 			continue
 		}
-		rand.Read(b[udpHeader:])
+		rand.Read(b[headerSize:])
 		binary.BigEndian.PutUint32(b[17:], uint32(len(tx.SentNS)))
 		ns := time.Since(origin).Nanoseconds()
 		binary.BigEndian.PutUint64(b[21:], uint64(ns))

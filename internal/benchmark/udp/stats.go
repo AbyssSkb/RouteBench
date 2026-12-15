@@ -10,12 +10,12 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/report"
 )
 
-type udpCounts struct {
+type counts struct {
 	sent, received, reordered, duplicates, bursts, longest int
 	txGap, rxGap                                           int64
 }
 
-func (v *udpCounts) add(x udpCounts) {
+func (v *counts) add(x counts) {
 	v.sent += x.sent
 	v.received += x.received
 	v.reordered += x.reordered
@@ -28,15 +28,15 @@ func (v *udpCounts) add(x udpCounts) {
 	v.rxGap = max(v.rxGap, x.rxGap)
 }
 
-func (v udpCounts) loss() float64 { return 100 * float64(v.sent-v.received) / float64(v.sent) }
+func (v counts) loss() float64 { return 100 * float64(v.sent-v.received) / float64(v.sent) }
 
-func (v udpCounts) report(m map[string]float64, prefix string) {
+func (v counts) report(m map[string]float64, prefix string) {
 	m[prefix+"sent"] = float64(v.sent)
 	m[prefix+"received"] = float64(v.received)
 	m[prefix+"lost"] = float64(v.sent - v.received)
 	m[prefix+"loss_pct"] = v.loss()
 	if v.received == v.sent {
-		m[prefix+"loss_iid_upper95_pct"] = -100 * math.Expm1(math.Log(.05)/float64(v.sent))
+		m[prefix+"loss_iid_upper_95_pct"] = -100 * math.Expm1(math.Log(.05)/float64(v.sent))
 	}
 	m[prefix+"reordered"] = float64(v.reordered)
 	m[prefix+"duplicates"] = float64(v.duplicates)
@@ -54,7 +54,7 @@ func (v udpCounts) report(m map[string]float64, prefix string) {
 	}
 }
 
-func udpQuantiles(m map[string]float64, prefix string, ns []int64) {
+func quantiles(m map[string]float64, prefix string, ns []int64) {
 	if len(ns) == 0 {
 		return
 	}
@@ -65,15 +65,15 @@ func udpQuantiles(m map[string]float64, prefix string, ns []int64) {
 	m[prefix+"max_ms"] = float64(ns[len(ns)-1]) / 1e6
 }
 
-type udpStreamStats struct {
-	udpCounts
+type streamStats struct {
+	counts
 	first        []int64 // indexed by send sequence; -1 indicates no delivery
 	pdv, absIPDV []int64
 	rxSpan       int64
 }
 
-func udpAnalyze(spec udpSpec, tx udpTx, arrivals []udpEvent) (udpStreamStats, error) {
-	var x udpStreamStats
+func analyze(spec stageSpec, tx transmission, arrivals []packetEvent) (streamStats, error) {
+	var x streamStats
 	x.sent = len(tx.SentNS)
 	if x.sent == 0 || x.sent > spec.n || tx.BufferErrors < 0 || tx.BufferErrors > spec.n-x.sent || (spec.rate == 0 && x.sent != spec.n && tx.BufferErrors == 0) || tx.DurationNS <= 0 || !slices.IsSorted(tx.SentNS) || tx.SentNS[0] < 0 || tx.SentNS[x.sent-1]-tx.SentNS[0] > tx.DurationNS {
 		return x, errors.New("invalid UDP sender timeline")
@@ -137,24 +137,24 @@ func udpAnalyze(spec udpSpec, tx udpTx, arrivals []udpEvent) (udpStreamStats, er
 	return x, nil
 }
 
-func recordStream(r *report.Result, prefix, label string, spec udpSpec, tx udpTx, rx []udpEvent, drops udpDrops) (udpStreamStats, bool, error) {
+func recordStream(r *report.Result, prefix, label string, spec stageSpec, tx transmission, rx []packetEvent, drops socketDrops) (streamStats, bool, error) {
 	if tx.BufferErrors > 0 {
 		r.Metrics[prefix+"buffer_errors"] = float64(tx.BufferErrors)
 		r.Warnings = append(r.Warnings, fmt.Sprintf("%s: sender buffer exhausted %d times; unsent slots excluded from loss", label, tx.BufferErrors))
 		if len(tx.SentNS) == 0 && len(rx) == 0 {
 			r.Metrics[prefix+"sent"] = 0
 			r.Metrics[prefix+"unsent"] = float64(spec.n)
-			return udpStreamStats{}, true, errors.New(label + ": no UDP sends succeeded; loss unavailable")
+			return streamStats{}, true, errors.New(label + ": no UDP sends succeeded; loss unavailable")
 		}
 	}
-	x, err := udpAnalyze(spec, tx, rx)
+	x, err := analyze(spec, tx, rx)
 	if err != nil {
 		return x, false, err
 	}
 	m := r.Metrics
 	x.report(m, prefix)
-	udpQuantiles(m, prefix+"abs_ipdv_", x.absIPDV)
-	udpQuantiles(m, prefix+"pdv_", x.pdv)
+	quantiles(m, prefix+"absolute_ipdv_", x.absIPDV)
+	quantiles(m, prefix+"pdv_", x.pdv)
 	m[prefix+"adjacent_pairs"] = float64(len(x.absIPDV))
 	m[prefix+"unsent"] = float64(spec.n - x.sent)
 	bits := float64(8 * spec.size)
@@ -187,15 +187,15 @@ func recordStream(r *report.Result, prefix, label string, spec udpSpec, tx udpTx
 	return x, limited, nil
 }
 
-func udpRTTs(sent []int64, firstUp []int64, echo []udpEvent) ([]int64, error) {
-	expected := (len(sent) + udpEchoEvery - 1) / udpEchoEvery
+func roundTripTimes(sent []int64, firstUp []int64, echo []packetEvent) ([]int64, error) {
+	expected := (len(sent) + echoEvery - 1) / echoEvery
 	seen := make([]bool, expected)
 	times := make([]int64, 0, expected)
 	for _, e := range echo {
-		if e.Seq < 0 || e.Seq >= len(sent) || e.Seq%udpEchoEvery != 0 || e.SentNS != sent[e.Seq] || firstUp[e.Seq] < 0 || e.ReceivedNS < e.SentNS {
+		if e.Seq < 0 || e.Seq >= len(sent) || e.Seq%echoEvery != 0 || e.SentNS != sent[e.Seq] || firstUp[e.Seq] < 0 || e.ReceivedNS < e.SentNS {
 			return nil, errors.New("UDP echo inconsistent with uplink")
 		}
-		i := e.Seq / udpEchoEvery
+		i := e.Seq / echoEvery
 		if !seen[i] {
 			seen[i] = true
 			times = append(times, e.ReceivedNS-e.SentNS)
@@ -204,9 +204,9 @@ func udpRTTs(sent []int64, firstUp []int64, echo []udpEvent) ([]int64, error) {
 	return times, nil
 }
 
-func udpReportRTT(m map[string]float64, prefix string, attempts int, times []int64) {
+func reportRTT(m map[string]float64, prefix string, attempts int, times []int64) {
 	m[prefix+"rtt_attempts"] = float64(attempts)
 	m[prefix+"rtt_samples"] = float64(len(times))
 	m[prefix+"rtt_loss_pct"] = 100 * float64(attempts-len(times)) / float64(attempts)
-	udpQuantiles(m, prefix+"rtt_", times)
+	quantiles(m, prefix+"rtt_", times)
 }

@@ -27,7 +27,7 @@ func TCPInfo(conn net.Conn) *TCPCounters {
 		return nil
 	}
 	var info *TCPCounters
-	if raw.Control(func(fd uintptr) { info = bulkSocketInfo(fd) }) != nil {
+	if raw.Control(func(fd uintptr) { info = tcpSocketInfo(fd) }) != nil {
 		return nil
 	}
 	return info

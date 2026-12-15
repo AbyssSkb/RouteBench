@@ -12,26 +12,26 @@ import (
 
 // KernelBytes is the unmodified getsockopt value, not usable payload capacity.
 // No request means the OS default was left alone, not that a set failed.
-type udpBuffer struct {
+type socketBuffer struct {
 	RequestedBytes int   `json:"requested_bytes,omitempty"`
 	SetOK          *bool `json:"set_ok,omitempty"`
 	KernelBytes    *int  `json:"kernel_bytes,omitempty"`
 }
 
-type udpBuffers struct {
-	Receive      udpBuffer `json:"receive"`
-	Send         udpBuffer `json:"send"`
-	LinuxDoubled bool      `json:"linux_doubled,omitempty"`
+type socketBuffers struct {
+	Receive      socketBuffer `json:"receive"`
+	Send         socketBuffer `json:"send"`
+	LinuxDoubled bool         `json:"linux_doubled,omitempty"`
 }
 
-func (b *udpBuffer) request(size int, set func(int) error) {
+func (b *socketBuffer) request(size int, set func(int) error) {
 	b.RequestedBytes = size
 	ok := set(size) == nil
 	b.SetOK = &ok
 }
 
-func configureBuffers(conn *net.UDPConn, receive, send bool) *udpBuffers {
-	b := &udpBuffers{LinuxDoubled: runtime.GOOS == "linux"}
+func configureBuffers(conn *net.UDPConn, receive, send bool) *socketBuffers {
+	b := &socketBuffers{LinuxDoubled: runtime.GOOS == "linux"}
 	if receive {
 		b.Receive.request(4<<20, conn.SetReadBuffer)
 	}
@@ -61,7 +61,7 @@ func kernelBytes(fd uintptr, option int) *int {
 	return &n
 }
 
-func (b *udpBuffers) report(r *report.Result, side string) {
+func (b *socketBuffers) report(r *report.Result, side string) {
 	if b == nil {
 		return
 	}
@@ -70,7 +70,7 @@ func (b *udpBuffers) report(r *report.Result, side string) {
 			r.Warnings = append(r.Warnings, message)
 		}
 	}
-	check := func(name string, buf udpBuffer) {
+	check := func(name string, buf socketBuffer) {
 		if buf.SetOK != nil && !*buf.SetOK {
 			warn(fmt.Sprintf("UDP %s %s buffer: failed to set %d bytes", side, name, buf.RequestedBytes))
 		}

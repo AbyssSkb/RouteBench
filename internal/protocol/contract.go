@@ -10,7 +10,7 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/platform"
 )
 
-const Version = "0.5.0"
+const Version = "0.5.1"
 const DefaultPort = "8443"
 const Name = "routebench/2"
 

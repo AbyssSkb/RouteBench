@@ -23,9 +23,9 @@ import (
 func TestUDPLossRunsAndTiming(t *testing.T) {
 	// Receive sequences 2, 1, 1, 5. Clock offset is deliberately negative;
 	// IPDV must use send order, and must not span the gap at 3 and 4.
-	tx := udpTx{SentNS: []int64{100, 110, 120, 130, 140, 150, 160, 170}, DurationNS: 80}
-	rx := []udpEvent{{2, 120, 12}, {1, 110, 20}, {1, 110, 21}, {5, 150, 42}}
-	x, err := udpAnalyze(udpSpec{n: 8}, tx, rx)
+	tx := transmission{SentNS: []int64{100, 110, 120, 130, 140, 150, 160, 170}, DurationNS: 80}
+	rx := []packetEvent{{2, 120, 12}, {1, 110, 20}, {1, 110, 21}, {5, 150, 42}}
+	x, err := analyze(stageSpec{n: 8}, tx, rx)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,19 +39,19 @@ func TestUDPLossRunsAndTiming(t *testing.T) {
 
 func TestUDPSenderShortfallIsNotLoss(t *testing.T) {
 	r := report.NewResult()
-	spec := udpSpec{rate: 1, size: 1200, n: 100, duration: time.Second, up: true}
-	tx := udpTx{SentNS: []int64{0, 100}, DurationNS: int64(time.Second)}
-	rx := []udpEvent{{0, 0, 100}, {1, 100, 200}}
-	x, limited, err := recordStream(&r, "steps.upload.1.", "UDP upload 1 Mbps", spec, tx, rx, udpDrops{})
+	spec := stageSpec{rate: 1, size: 1200, n: 100, duration: time.Second, up: true}
+	tx := transmission{SentNS: []int64{0, 100}, DurationNS: int64(time.Second)}
+	rx := []packetEvent{{0, 0, 100}, {1, 100, 200}}
+	x, limited, err := recordStream(&r, "steps.upload.1.", "UDP upload 1 Mbps", spec, tx, rx, socketDrops{})
 	if err != nil || !limited || x.loss() != 0 || r.Metrics["steps.upload.1.unsent"] != 98 {
 		t.Fatalf("shortfall charged to network: %v %+v", err, r)
 	}
-	if math.Abs(r.Metrics["steps.upload.1.loss_iid_upper95_pct"]-100*(1-math.Sqrt(.05))) > 1e-9 {
+	if math.Abs(r.Metrics["steps.upload.1.loss_iid_upper_95_pct"]-100*(1-math.Sqrt(.05))) > 1e-9 {
 		t.Fatal("upper bound not based on actual sends")
 	}
-	for _, bad := range []udpEvent{{2, 200, 200}, {1, 99, 200}, {1, 100, 90}} {
+	for _, bad := range []packetEvent{{2, 200, 200}, {1, 99, 200}, {1, 100, 90}} {
 		rx[1] = bad
-		if _, err := udpAnalyze(spec, tx, rx); err == nil {
+		if _, err := analyze(spec, tx, rx); err == nil {
 			t.Errorf("accepted contradictory receipt: %+v", bad)
 		}
 	}
@@ -61,20 +61,20 @@ func TestUDPPeerBindingAndReplay(t *testing.T) {
 	peer := netip.MustParseAddrPort("192.0.2.1:9000")
 	other := netip.MustParseAddrPort("192.0.2.1:9001")
 	now := time.Now()
-	trial := &udpTrial{id: [16]byte{1}, challenge: [16]byte{2}, expires: now.Add(time.Second), spec: udpSpec{size: 64, up: true, n: 5, duration: time.Second}}
+	trial := &trial{id: [16]byte{1}, challenge: [16]byte{2}, expires: now.Add(time.Second), spec: stageSpec{size: 64, up: true, n: 5, duration: time.Second}}
 	a := &State{Session: &protocol.Session{Context: context.Background(), IP: "192.0.2.1", Token: "test", Take: func(int64) bool { return true }}, trial: trial}
 	s := server{current: func() *State { return a }}
 	var b [64]byte
 	b[0] = 1
-	if a.udpReceive(b[:32], netip.MustParseAddrPort("192.0.2.2:9000"), now, false, 0) {
+	if a.receive(b[:32], netip.MustParseAddrPort("192.0.2.2:9000"), now, false, 0) {
 		t.Fatal("challenge sent to another IP")
 	}
-	if !a.udpReceive(b[:32], peer, now, false, 0) {
+	if !a.receive(b[:32], peer, now, false, 0) {
 		t.Fatal("bound peer did not get a challenge")
 	}
 	proof := hex.EncodeToString(b[16:32])
 	clear(b[16:])
-	if a.udpReceive(b[:32], other, now, false, 0) {
+	if a.receive(b[:32], other, now, false, 0) {
 		t.Fatal("bound UDP port replaced")
 	}
 	run := func(p string) int {
@@ -82,7 +82,7 @@ func TestUDPPeerBindingAndReplay(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer test")
 		req.Header.Set("X-UDP-Proof", p)
 		w := httptest.NewRecorder()
-		s.udpRun(w, req)
+		s.run(w, req)
 		return w.Code
 	}
 	if run("wrong") == 200 {
@@ -91,56 +91,56 @@ func TestUDPPeerBindingAndReplay(t *testing.T) {
 	if run(proof) != 200 || run(proof) == 200 {
 		t.Fatal("proof should be single-use")
 	}
-	b[16] = udpUp
-	if a.udpReceive(b[:], other, time.Now(), false, 0) {
+	b[16] = uploadPacket
+	if a.receive(b[:], other, time.Now(), false, 0) {
 		t.Fatal("echoed to another port")
 	}
-	if !a.udpReceive(b[:], peer, time.Now(), false, 0) {
+	if !a.receive(b[:], peer, time.Now(), false, 0) {
 		t.Fatal("first echo missing")
 	}
-	b[16] = udpUp
-	if a.udpReceive(b[:], peer, time.Now(), false, 0) {
+	b[16] = uploadPacket
+	if a.receive(b[:], peer, time.Now(), false, 0) {
 		t.Fatal("replayed echo")
 	}
 	binary.BigEndian.PutUint32(b[17:], 5)
-	if a.udpReceive(b[:], peer, time.Now(), false, 0) {
+	if a.receive(b[:], peer, time.Now(), false, 0) {
 		t.Fatal("out-of-range echo")
 	}
 }
 
 func TestUDPBackpressure(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		spec := udpSpec{size: 1200, n: 100, rate: 10, duration: 96 * time.Millisecond}
-		var rx []udpEvent
+		spec := stageSpec{size: 1200, n: 100, rate: 10, duration: 96 * time.Millisecond}
+		var rx []packetEvent
 		calls := 0
-		tx, err := udpSend(t.Context(), spec, [16]byte{}, udpUp, time.Now(), func(b []byte) error {
+		tx, err := send(t.Context(), spec, [16]byte{}, uploadPacket, time.Now(), func(b []byte) error {
 			calls++
 			if calls <= 3 {
 				return &net.OpError{Op: "write", Net: "udp4", Err: os.NewSyscallError("write", syscall.ENOBUFS)}
 			}
 			seq := int(binary.BigEndian.Uint32(b[17:]))
 			ns := int64(binary.BigEndian.Uint64(b[21:]))
-			rx = append(rx, udpEvent{seq, ns, ns + 100})
+			rx = append(rx, packetEvent{seq, ns, ns + 100})
 			return nil
 		})
 		if err != nil || tx.BufferErrors != 3 || len(rx) == 0 || len(rx) >= spec.n-3 {
 			t.Fatal("did not back off and resume", err, tx.BufferErrors, len(rx))
 		}
 		r := report.NewResult()
-		x, limited, err := recordStream(&r, "steps.upload.10.", "UDP upload 10 Mbps", spec, tx, rx, udpDrops{})
+		x, limited, err := recordStream(&r, "steps.upload.10.", "UDP upload 10 Mbps", spec, tx, rx, socketDrops{})
 		if err != nil || !limited || x.loss() != 0 || r.Metrics["steps.upload.10.unsent"] != float64(spec.n-len(rx)) || r.Metrics["steps.upload.10.buffer_errors"] != 3 {
 			t.Fatal(err, r.Metrics)
 		}
-		tx, err = udpSend(t.Context(), spec, [16]byte{}, udpUp, time.Now(), func([]byte) error { return syscall.ENOBUFS })
+		tx, err = send(t.Context(), spec, [16]byte{}, uploadPacket, time.Now(), func([]byte) error { return syscall.ENOBUFS })
 		if err != nil || len(tx.SentNS) != 0 {
 			t.Fatal("unexpected successful sends", err)
 		}
 		r = report.NewResult()
-		_, _, err = recordStream(&r, "steps.upload.10.", "UDP upload 10 Mbps", spec, tx, nil, udpDrops{})
+		_, _, err = recordStream(&r, "steps.upload.10.", "UDP upload 10 Mbps", spec, tx, nil, socketDrops{})
 		if _, ok := r.Metrics["steps.upload.10.loss_pct"]; ok || err == nil || r.Metrics["steps.upload.10.unsent"] != 100 {
 			t.Fatal("false loss denominator")
 		}
-		_, err = udpSend(t.Context(), spec, [16]byte{}, udpUp, time.Now(), func([]byte) error { return syscall.EACCES })
+		_, err = send(t.Context(), spec, [16]byte{}, uploadPacket, time.Now(), func([]byte) error { return syscall.EACCES })
 		if !errors.Is(err, syscall.EACCES) {
 			t.Fatal("unrelated send error hidden")
 		}

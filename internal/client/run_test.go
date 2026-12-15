@@ -81,7 +81,7 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err, r.Problems)
 	}
-	if r.PayloadBytes <= 0 || r.Status == "incomplete" || len(r.Phases) != 4 || r.Phases["tcp"].Metrics["failure_pct"] != 0 || r.Phases["https"].Metrics["parallel.load_ms"] <= 0 {
+	if r.PayloadBytes <= 0 || r.Status == "incomplete" || len(r.Phases) != 4 || r.Phases["tcp"].Metrics["failure_pct"] != 0 || r.Phases["https"].Metrics["parallel.load_time_ms"] <= 0 {
 		t.Fatal(r.Status, r.PayloadBytes, r.Problems)
 	}
 	var b bytes.Buffer
@@ -98,8 +98,16 @@ func TestEndToEnd(t *testing.T) {
 		Mean      float64 `json:"mean_mbps"`
 		LoadedUDP probes  `json:"loaded_udp"`
 	}
+	type host struct {
+		StartedAt time.Time `json:"started_at"`
+		OS        string
+	}
 	var parsed struct {
-		Metrics struct {
+		StartedAt    time.Time `json:"started_at"`
+		FinishedAt   time.Time `json:"finished_at"`
+		PayloadLimit int64     `json:"payload_limit_bytes"`
+		Environment  struct{ Client, Server host }
+		Metrics      struct {
 			Throughput struct {
 				Download, Upload struct{ Single, Parallel rate }
 				FullDuplex       struct {
@@ -119,10 +127,18 @@ func TestEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(b.Bytes(), &parsed); err != nil {
 		t.Fatal(err)
 	}
+	if parsed.StartedAt.IsZero() || !parsed.FinishedAt.After(parsed.StartedAt) || parsed.PayloadLimit < r.PayloadBytes {
+		t.Fatal("invalid session timestamps or payload limit")
+	}
+	for _, h := range []host{parsed.Environment.Client, parsed.Environment.Server} {
+		if h.StartedAt.IsZero() || h.OS == "" {
+			t.Fatalf("missing environment data: %+v", h)
+		}
+	}
 	if len(parsed.Samples.TCP) != c.Plan.Handshakes || len(parsed.Samples.UDP) == 0 || len(parsed.Samples.Throughput) == 0 || len(parsed.Samples.HTTPS) == 0 {
 		t.Fatal("missing raw measurements")
 	}
-	if delta, ok := parsed.Metrics.TCP["mean_abs_delta_ms"]; !ok || delta != r.Phases["tcp"].Metrics["mean_abs_delta_ms"] {
+	if delta, ok := parsed.Metrics.TCP["mean_absolute_delta_ms"]; !ok || delta != r.Phases["tcp"].Metrics["mean_absolute_delta_ms"] {
 		t.Fatal("missing or rounded TCP latency variation")
 	}
 	m := parsed.Metrics.Throughput

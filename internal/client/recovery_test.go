@@ -27,12 +27,12 @@ func TestPhaseIsolation(t *testing.T) {
 		t.Fatal(err, r.Status, r.Problems)
 	}
 	m := r.Phases["throughput"].Metrics
-	for _, missing := range []string{"download.single.mean_mbps", "download.single_vs_parallel_pct", "full_duplex.download.mean_mbps", "full_duplex.upload.drop_vs_single_pct"} {
+	for _, missing := range []string{"download.single.mean_mbps", "download.single_to_parallel_ratio_pct", "full_duplex.download.mean_mbps", "full_duplex.upload.reduction_vs_single_pct"} {
 		if _, ok := m[missing]; ok {
 			t.Fatal("invented derived metric", missing)
 		}
 	}
-	if m["upload.single.mean_mbps"] <= 0 || m["download.parallel.mean_mbps"] <= 0 || r.Phases["https"].Metrics["parallel.load_ms"] <= 0 {
+	if m["upload.single.mean_mbps"] <= 0 || m["download.parallel.mean_mbps"] <= 0 || r.Phases["https"].Metrics["parallel.load_time_ms"] <= 0 {
 		t.Fatal("did not complete later tests", logs.String())
 	}
 	var b bytes.Buffer

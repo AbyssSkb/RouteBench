@@ -28,7 +28,7 @@ func TestUDPFailedStageRetainsBuffers(t *testing.T) {
 	}
 	var stages []struct {
 		Failure       string          `json:"failure"`
-		ClientBuffers udpBuffers      `json:"client_buffers"`
+		ClientBuffers socketBuffers   `json:"client_buffers"`
 		ServerBuffers json.RawMessage `json:"server_buffers"`
 		Upload        json.RawMessage `json:"upload"`
 		Download      json.RawMessage `json:"download"`
@@ -40,7 +40,7 @@ func TestUDPFailedStageRetainsBuffers(t *testing.T) {
 	if stage.Failure == "" || stage.ServerBuffers != nil || stage.Upload != nil || stage.Download != nil {
 		t.Fatalf("unverified observations in failed stage: %s", data)
 	}
-	for _, buf := range []udpBuffer{stage.ClientBuffers.Receive, stage.ClientBuffers.Send} {
+	for _, buf := range []socketBuffer{stage.ClientBuffers.Receive, stage.ClientBuffers.Send} {
 		if buf.RequestedBytes <= 0 || buf.SetOK == nil || buf.KernelBytes == nil {
 			t.Fatalf("lost socket diagnostics: %s", data)
 		}
@@ -50,10 +50,10 @@ func TestUDPFailedStageRetainsBuffers(t *testing.T) {
 func TestUDPBufferWarnings(t *testing.T) {
 	ok, failed := true, false
 	kernel := 1500
-	b := &udpBuffers{
+	b := &socketBuffers{
 		LinuxDoubled: true,
-		Receive:      udpBuffer{RequestedBytes: 1000, SetOK: &ok, KernelBytes: &kernel},
-		Send:         udpBuffer{KernelBytes: &kernel},
+		Receive:      socketBuffer{RequestedBytes: 1000, SetOK: &ok, KernelBytes: &kernel},
+		Send:         socketBuffer{KernelBytes: &kernel},
 	}
 	r := report.NewResult()
 	// More than requested, but less than Linux would report without a cap.
@@ -63,7 +63,7 @@ func TestUDPBufferWarnings(t *testing.T) {
 		t.Fatalf("missed cap or warned about an untouched buffer: %v", r.Warnings)
 	}
 	b.LinuxDoubled = false
-	b.Send = udpBuffer{RequestedBytes: 1000, SetOK: &failed, KernelBytes: &kernel}
+	b.Send = socketBuffer{RequestedBytes: 1000, SetOK: &failed, KernelBytes: &kernel}
 	b.report(&r, "client")
 	if len(r.Warnings) != 2 || !strings.Contains(r.Warnings[1], "client send") || !strings.Contains(r.Warnings[1], "failed") {
 		t.Fatalf("larger readback masked set failure: %v", r.Warnings)
