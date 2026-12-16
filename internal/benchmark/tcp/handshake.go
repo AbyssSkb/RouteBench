@@ -82,7 +82,6 @@ func Stats(a []Attempt) report.Result {
 }
 
 func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
-	c.Progress.Begin("[1/5] TCP latency · handshakes", c.Plan.Handshakes)
 	a := make([]Attempt, c.Plan.Handshakes)
 	var group sync.WaitGroup
 	start := time.Now()

@@ -16,7 +16,7 @@ type Progress struct {
 	done, stopped        chan struct{}
 	output               sync.Mutex
 	state                sync.Mutex
-	label                string
+	label, detail        string
 	start                time.Time
 	count, total, failed int
 }
@@ -57,7 +57,8 @@ func (p *Progress) clear() {
 }
 func (p *Progress) draw() {
 	p.state.Lock()
-	label, start, count, total, failed := p.label, p.start, p.count, p.total, p.failed
+	label, detail, start := p.label, p.detail, p.start
+	count, total, failed := p.count, p.total, p.failed
 	p.state.Unlock()
 	if label == "" {
 		return
@@ -70,6 +71,9 @@ func (p *Progress) draw() {
 		if failed > 0 {
 			suffix += fmt.Sprintf("  failed: %d", failed)
 		}
+	}
+	if detail != "" {
+		suffix += " · " + detail
 	}
 	ending := "\n"
 	if p.terminal {
@@ -85,7 +89,19 @@ func (p *Progress) Begin(label string, total int) {
 	p.output.Lock()
 	defer p.output.Unlock()
 	p.state.Lock()
-	p.label, p.start, p.count, p.total, p.failed = label, time.Now(), 0, total, 0
+	p.label, p.detail, p.start = label, "", time.Now()
+	p.count, p.total, p.failed = 0, total, 0
+	p.state.Unlock()
+	p.draw()
+}
+func (p *Progress) Detail(detail string) {
+	if p == nil {
+		return
+	}
+	p.output.Lock()
+	defer p.output.Unlock()
+	p.state.Lock()
+	p.detail = detail
 	p.state.Unlock()
 	p.draw()
 }

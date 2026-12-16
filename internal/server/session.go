@@ -52,8 +52,8 @@ func (g *gate) current() *session { g.mu.Lock(); defer g.mu.Unlock(); return g.c
 
 const idleTimeout = 90 * time.Second
 
-// The initial TCP phase opens raw sockets without HTTP requests. Allow that
-// phase to finish before applying the normal control-plane idle deadline.
+// TCP probes use raw sockets. Allow them to finish even if UDP setup fails
+// before sending any control requests.
 func (g *gate) watchIdle(a *session, cancel context.CancelFunc) {
 	initial := time.Duration(a.Plan.Handshakes)*a.Plan.Interval + 30*time.Second
 	a.lastRequest = time.Now()

@@ -37,7 +37,7 @@ func TestUDPLossRunsAndTiming(t *testing.T) {
 	}
 }
 
-func TestStepStopsAboveFivePercentWithoutDiscardingResults(t *testing.T) {
+func TestStepLossBoundariesPreserveMeasurements(t *testing.T) {
 	spec := stageSpec{rate: 1, size: 1200, n: 100, duration: 960 * time.Millisecond, up: true}
 	s := sample{observations: &observations{}}
 	s.Upload.DurationNS = int64(spec.duration)
@@ -46,16 +46,42 @@ func TestStepStopsAboveFivePercentWithoutDiscardingResults(t *testing.T) {
 		s.Upload.SentNS = append(s.Upload.SentNS, ns)
 		s.UploadReceipts = append(s.UploadReceipts, packetEvent{i, ns, ns + 100})
 	}
-	for _, lost := range []int{0, 5, 6, 100} {
+	for _, lost := range []int{0, 5, 6, 19, 20, 100} {
 		s.UploadReceipts = s.UploadReceipts[:spec.n-lost]
 		r := report.NewResult()
-		stop, err := recordStep(&r, spec, s, "upload", "UDP upload 1 Mbps")
-		if err != nil || stop != (lost > 5) || r.Metrics["upload.1.loss_pct"] != float64(lost) {
+		var ladder escalation
+		stop, err := ladder.recordStep(&r, spec, s, "UDP upload 1 Mbps")
+		if err != nil || stop != (lost >= 20) || r.Metrics["upload.1.loss_pct"] != float64(lost) {
 			t.Fatalf("lost %d: stop=%v err=%v metrics=%v", lost, stop, err, r.Metrics)
 		}
 		if rate, ok := r.Metrics["upload.1.received_mbps"]; !ok || math.Abs(rate-float64(100-lost)/100) > 1e-9 {
 			t.Fatalf("lost %d: received %v Mbps", lost, rate)
 		}
+	}
+}
+
+func TestConsecutiveLossAndRecovery(t *testing.T) {
+	var ladder escalation
+	r := report.NewResult()
+	for i, lost := range []int{6, 5, 6, 7} {
+		rate := protocol.UDPStepMbps[i]
+		spec := stageSpec{rate: rate, size: 1200, n: 100, duration: 960 * time.Millisecond / time.Duration(rate), down: true}
+		s := sample{observations: &observations{}}
+		s.Download.DurationNS = int64(spec.duration)
+		for j := range spec.n {
+			ns := int64(j) * int64(spec.duration) / int64(spec.n)
+			s.Download.SentNS = append(s.Download.SentNS, ns)
+			if j < spec.n-lost {
+				s.DownloadReceipts = append(s.DownloadReceipts, packetEvent{j, ns, ns + 100})
+			}
+		}
+		stop, err := ladder.recordStep(&r, spec, s, "UDP download")
+		if err != nil || stop != (i == 3) {
+			t.Fatalf("%d Mbps: loss=%d stop=%v err=%v", rate, lost, stop, err)
+		}
+	}
+	if r.Metrics["download.25.loss_pct"] != 7 || len(r.Warnings) != 1 {
+		t.Fatalf("lost terminal measurement or incorrect stop warning: %+v", r)
 	}
 }
 

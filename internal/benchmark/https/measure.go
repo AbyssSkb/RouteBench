@@ -228,17 +228,17 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 	return r, nil
 }
 
-func webQuantiles(m map[string]float64, key string, values []float64) {
+func webQuantiles(m map[string]float64, key string, values []float64, percentiles []int) {
 	if len(values) == 0 {
 		return
 	}
 	slices.Sort(values)
-	for _, p := range []int{50, 95, 99} {
+	for _, p := range percentiles {
 		m[fmt.Sprintf("%s.p%d_ms", key, p)] = values[(len(values)*p-1)/100]
 	}
 }
 
-func webStats(m map[string]float64, prefix string, samples []webSample) {
+func webStats(m map[string]float64, prefix string, samples []webSample, percentiles ...int) {
 	if len(samples) == 0 {
 		return
 	}
@@ -260,12 +260,19 @@ func webStats(m map[string]float64, prefix string, samples []webSample) {
 	m[prefix+".attempts"] = float64(len(samples))
 	m[prefix+".failures"] = failed
 	m[prefix+".failure_pct"] = 100 * failed / float64(len(samples))
-	webQuantiles(m, prefix+".tcp", tcp)
-	webQuantiles(m, prefix+".tls", tlsTime)
-	webQuantiles(m, prefix+".ttfb", first)
-	webQuantiles(m, prefix+".complete", complete)
-	for i, size := range []string{"10kib", "100kib", "1mib"} {
-		webQuantiles(m, prefix+"."+size+".complete", bySize[i])
+	webQuantiles(m, prefix+".tcp", tcp, percentiles)
+	webQuantiles(m, prefix+".tls", tlsTime, percentiles)
+	webQuantiles(m, prefix+".ttfb", first, percentiles)
+	webQuantiles(m, prefix+".complete", complete, percentiles)
+	for i, values := range bySize {
+		if len(values) == 0 {
+			continue
+		}
+		// With ten requests per size both P95 and P99 would be the maximum.
+		key := prefix + "." + [...]string{"10kib", "100kib", "1mib"}[i] + ".complete."
+		slices.Sort(values)
+		m[key+"p50_ms"] = values[(len(values)-1)/2]
+		m[key+"max_ms"] = values[len(values)-1]
 	}
 }
 
@@ -273,7 +280,7 @@ func (w webRun) report() report.Result {
 	r := report.NewResult()
 	r.Raw = w
 	m := r.Metrics
-	webStats(m, "cold", w.Cold)
+	webStats(m, "cold", w.Cold, 50, 95)
 	if w.Reuse != nil {
 		m["reuse.success"] = 0
 		if w.Reuse.Failure == "" {
@@ -282,7 +289,7 @@ func (w webRun) report() report.Result {
 			m["reuse.complete_ms"] = w.Reuse.ElapsedMS
 		}
 	}
-	webStats(m, "parallel", w.Parallel)
+	webStats(m, "parallel", w.Parallel, 50, 95, 99)
 	if len(w.Parallel) == ParallelRequests && m["parallel.failures"] == 0 {
 		m["parallel.load_time_ms"] = w.ParallelMS
 	}

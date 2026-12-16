@@ -16,6 +16,7 @@ TLS encrypts the connection without authenticating the server unless you supply 
 No ICMP, proxy variables, redirects, DNS timing or composite score.
 The measured path includes both hosts, the client's access link, NAT and transit.
 
+TCP and UDP latency probes run together. HTTPS starts after both finish.
 1  TCP latency: %d handshakes, %s spacing, 5s timeout. Failures include
    timeouts and resets. Latency and >250/500/1000 ms shares use successes only.
    Nearest-rank Pq = sorted[ceil(n*q)-1]. Mean absolute variation uses changes
@@ -26,7 +27,8 @@ The measured path includes both hosts, the client's access link, NAT and transit
    download and upload loss. Each size is attempted independently.
    Missing sizes are excluded from per-size results and prevent an overall total.
 3  HTTPS: %d cold TLS 1.3 HTTP/2 requests, then connection reuse and a burst
-   of 20 resources. This is an origin benchmark, not a third-party proxy test.
+   of 20 resources. Cold timings report P50 and P95; completion times by
+   resource size report P50 and maximum. This measures the origin, not a proxy.
 4  TCP throughput: independent TLS streams, down x1, up x1, down x4, up x4, duplex.
    %s warm-up, %s measured in %s bins. Goodput excludes protocol overhead.
    TCP retransmission is the percentage of bytes retransmitted by the sender
@@ -34,9 +36,10 @@ The measured path includes both hosts, the client's access link, NAT and transit
    Drain allows 10s of receive inactivity and is capped at 30s after the window.
    Verified streams survive peer failures; incomplete groups have no aggregate.
    Raw streams with verified=false are diagnostic only, not measured rates.
-   Each mode probes TCP handshakes every 250 ms for 10s before load, during
-   measurement and for 5s after drain. P95 change = loaded P95 minus that
-   mode's idle P95. Each P95 used for comparison needs at least 20 successes.
+   Each mode probes TCP handshakes every 125 ms for 5s before load, then every
+   250 ms during measurement and for 5s after drain.
+   P95 change = loaded P95 minus that mode's idle P95. Each P95 used for
+   comparison needs at least 20 successes.
    Recovery is the first probe completion in a run of three post-drain
    handshakes at or below that idle P95. Otherwise it is unavailable.
    UDP timeout is the share of probes sent during the load window without a
@@ -44,8 +47,9 @@ The measured path includes both hosts, the client's access link, NAT and transit
    UDP RTT P95 uses on-time replies only and is unavailable if all time out.
 5  UDP throughput: 1/5/10/25/50/100 Mbps for %s per step in each direction.
    Each step reports received payload rate and directional packet loss.
-   Higher steps in that direction are skipped after loss exceeds 5%%, the sender
-   falls below 95%% of target, or a send buffer error or receive drop is observed.
+   Stop that direction at 20%% loss or more, or above 5%% loss at two consecutive
+   rates. Stop immediately if the sender falls below 95%% of target, a send
+   buffer is exhausted, or the receiving socket drops packets.
    A setup failure is not packet loss. One missed setup can be followed by
    the next step. Two consecutive setup failures or an unverified transfer
    stop that direction. JSON diagnostics.udp_stages records attempts and skips.

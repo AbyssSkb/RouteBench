@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -15,6 +16,24 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
 )
 
+func TestUDPRejectionStopsConcurrentHandshakes(t *testing.T) {
+	plan := scaledPlan()
+	plan.Handshakes = 300
+	c, s := localPair(t, plan, 1<<20)
+	s.Mux.HandleFunc("GET /udp/run", func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "session revoked", http.StatusForbidden)
+	})
+	r, err := Run(t.Context(), c, io.Discard)
+	if !errors.Is(err, protocol.ErrSessionRejected) || r.Phases["udp_latency"].Failure == "" {
+		t.Fatalf("lost rejection: %v, %+v", err, r.Problems)
+	}
+	if tcp, ok := r.Phases["tcp_latency"]; !ok || tcp.Metrics["attempts"] >= float64(plan.Handshakes) {
+		t.Fatal("expected interrupted TCP measurements", tcp.Metrics)
+	}
+	if _, ok := r.Phases["https"]; ok {
+		t.Fatal("started HTTPS after session rejection")
+	}
+}
 func TestPhaseIsolation(t *testing.T) {
 	c, s := localPair(t, scaledPlan(), 32<<30)
 	// Exercise real HTTP/2 error handling, HTTPS, and subsequent TLS uploads.

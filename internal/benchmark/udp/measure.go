@@ -112,7 +112,7 @@ func MeasureLatency(ctx context.Context, c *benchmark.Client) (report.Result, er
 	for i := range payloadSizes {
 		spec := stageAt(c.Plan, i)
 		trace := newTrace(c, i)
-		c.Progress.Begin("[2/5] UDP latency & loss · "+trace.Name, 0)
+		c.Progress.Detail("UDP " + trace.Name)
 		result, err := s.collect(ctx, c, trace, spec)
 		if err == nil {
 			err = total.record(&s.Result, spec, trace.Name, result)
@@ -125,6 +125,7 @@ func MeasureLatency(ctx context.Context, c *benchmark.Client) (report.Result, er
 			return s.Result, errors.Join(ctx.Err(), errors.Join(s.failures...))
 		}
 	}
+	c.Progress.Detail("UDP finished")
 	if len(s.failures) != 0 {
 		return s.Result, errors.Join(s.failures...)
 	}
@@ -148,6 +149,7 @@ func MeasureThroughput(ctx context.Context, c *benchmark.Client) (report.Result,
 	for _, start := range []int{firstUpload, firstDownload} {
 		skip := ""
 		previousFailed := false
+		var ladder escalation
 		for i := range protocol.UDPStepMbps {
 			index := start + i
 			spec := stageAt(c.Plan, index)
@@ -160,7 +162,7 @@ func MeasureThroughput(ctx context.Context, c *benchmark.Client) (report.Result,
 			result, err := s.collect(ctx, c, trace, spec)
 			if err == nil {
 				var stop bool
-				stop, err = recordStep(&s.Result, spec, *result, result.Direction, "UDP "+trace.Name)
+				stop, err = ladder.recordStep(&s.Result, spec, *result, "UDP "+trace.Name)
 				if stop {
 					skip = "limited at " + trace.Name
 				}
@@ -178,18 +180,25 @@ func MeasureThroughput(ctx context.Context, c *benchmark.Client) (report.Result,
 				skip = "failed at " + trace.Name
 			}
 			previousFailed = err != nil
+			if previousFailed {
+				ladder.previousHigh = false
+			}
 		}
 	}
 	return s.Result, errors.Join(s.failures...)
 }
 
-// A constrained step ends only its own direction. Keep its measured values.
-func recordStep(r *report.Result, spec stageSpec, result sample, direction, label string) (bool, error) {
+// A missed setup breaks the streak; only adjacent measured rates count.
+type escalation struct {
+	previousHigh bool
+}
+
+func (e *escalation) recordStep(r *report.Result, spec stageSpec, result sample, label string) (bool, error) {
 	tx, rx, drops := result.Upload, result.UploadReceipts, result.ServerDrops
 	if spec.down {
 		tx, rx, drops = result.Download, result.DownloadReceipts, result.ClientDrops
 	}
-	step := fmt.Sprintf("%s.%d.", direction, spec.rate)
+	step := fmt.Sprintf("%s.%d.", spec.direction(), spec.rate)
 	x, limited, err := recordStream(r, step, label, spec, tx, rx, drops)
 	if len(tx.SentNS) == 0 && tx.BufferErrors > 0 && len(rx) == 0 {
 		return true, err
@@ -197,9 +206,18 @@ func recordStep(r *report.Result, spec stageSpec, result sample, direction, labe
 	if err != nil {
 		return false, err
 	}
-	if x.loss() > 5 && spec.rate < protocol.UDPStepMbps[len(protocol.UDPStepMbps)-1] {
-		r.Warnings = append(r.Warnings, label+": loss exceeded 5%; stopped escalation")
+	if limited || spec.rate == protocol.UDPStepMbps[len(protocol.UDPStepMbps)-1] {
+		return limited, nil
+	}
+	loss := x.loss()
+	switch {
+	case loss >= 20:
+		r.Warnings = append(r.Warnings, label+": loss reached 20% or more; stopped escalation")
+		return true, nil
+	case loss > 5 && e.previousHigh:
+		r.Warnings = append(r.Warnings, label+": loss exceeded 5% at two consecutive rates; stopped escalation")
 		return true, nil
 	}
-	return limited, nil
+	e.previousHigh = loss > 5
+	return false, nil
 }

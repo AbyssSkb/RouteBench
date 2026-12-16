@@ -10,9 +10,9 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/platform"
 )
 
-const Version = "0.8.0"
+const Version = "0.9.0"
 const DefaultPort = "8443"
-const Name = "routebench/4"
+const Name = "routebench/5"
 const UDPEchoTimeout = 2 * time.Second
 
 // UDPStepMbps sets the target rates in wire order for each direction.
@@ -30,7 +30,12 @@ type Plan struct {
 	HTTPSRequests int           `json:"https_cold_requests"`
 }
 
-var Standard = Plan{300, 500 * time.Millisecond, 2000, 20 * time.Millisecond, 5 * time.Second, 3 * time.Second, 20 * time.Second, time.Second, 30}
+var Standard = Plan{
+	Handshakes: 300, Interval: 250 * time.Millisecond,
+	UDPPackets: 2000, UDPTick: 10 * time.Millisecond,
+	StepTime: 5 * time.Second, Warmup: 3 * time.Second,
+	Window: 20 * time.Second, Bin: time.Second, HTTPSRequests: 30,
+}
 
 const SessionTTL = 15 * time.Minute
 

@@ -47,7 +47,7 @@ func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(load
 		raw.Stages = append(raw.Stages, trial{Stage: spec.name, Down: make([]stream, spec.down), Up: make([]stream, spec.up)})
 		run := &raw.Stages[i]
 		c.Progress.Begin("[4/5] Idle TCP latency · "+spec.label, 0)
-		run.Idle = probes(ctx, c, time.Now(), min(10*time.Second, p.Window))
+		run.Idle = probes(ctx, c, time.Now(), min(5*time.Second, p.Window), 40)
 		if err := ctx.Err(); err != nil {
 			return r, err
 		}
@@ -199,7 +199,9 @@ func runStage(parent context.Context, c *benchmark.Client, stage int, run *trial
 		})
 	}
 	var probeGroup sync.WaitGroup
-	probeGroup.Go(func() { run.Loaded = probes(ctx, c, start, p.Window) })
+	probeGroup.Go(func() {
+		run.Loaded = probes(ctx, c, start, p.Window, max(20, int(p.Window/(250*time.Millisecond))))
+	})
 	onLoad(loadPeriod{Stage: spec.name, Start: start, End: end, label: spec.label})
 	workers.Wait()
 	quiet := time.Now()
@@ -209,7 +211,7 @@ func runStage(parent context.Context, c *benchmark.Client, stage int, run *trial
 	}
 	if ctx.Err() == nil {
 		c.Progress.Begin("[4/5] TCP recovery · "+spec.label, 0)
-		run.Recovery = probes(ctx, c, quiet, min(5*time.Second, p.Window))
+		run.Recovery = probes(ctx, c, quiet, min(5*time.Second, p.Window), 20)
 	}
 	probeGroup.Wait()
 	return context.Cause(ctx)
@@ -217,9 +219,8 @@ func runStage(parent context.Context, c *benchmark.Client, stage int, run *trial
 
 // Probe launches are clocked independently: a slow handshake cannot suppress
 // the next observation. Each attempt keeps its full timeout even near the end.
-func probes(ctx context.Context, c *benchmark.Client, start time.Time, span time.Duration) []tcp.Attempt {
-	interval := max(time.Nanosecond, min(250*time.Millisecond, span/20))
-	count := int(span / interval)
+func probes(ctx context.Context, c *benchmark.Client, start time.Time, span time.Duration, count int) []tcp.Attempt {
+	interval := span / time.Duration(count)
 	a := make([]tcp.Attempt, count)
 	var group sync.WaitGroup
 	defer group.Wait()

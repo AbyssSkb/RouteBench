@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/AbyssSkb/RouteBench/internal/benchmark"
@@ -109,35 +110,22 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 		return r, ctx.Err()
 	case <-time.After(1200 * time.Millisecond):
 	}
-	phases := []struct {
-		name    string
-		measure func(context.Context, *benchmark.Client) (report.Result, error)
-	}{
-		{report.TCPLatency, tcp.Measure},
-		{report.UDPLatency, udp.MeasureLatency},
-		{report.HTTPS, https.Measure},
-		{report.TCPThroughput, throughput.Measure},
-		{report.UDPThroughput, udp.MeasureThroughput},
-	}
 	usable := false
-	for _, phase := range phases {
-		if ctx.Err() != nil {
-			return r, ctx.Err()
-		}
-		sample, e := phase.measure(ctx, c)
+	record := func(name string, sample report.Result, e error) error {
 		if e == nil && len(sample.Metrics) == 0 {
 			e = errors.New("no metrics")
 		}
 		if e != nil {
 			sample.Failure = e.Error()
 		}
-		r.Phases[phase.name] = sample
+		r.Phases[name] = sample
 		warned = warned || len(sample.Warnings) > 0
-		if ctx.Err() != nil || errors.Is(e, protocol.ErrSessionRejected) {
-			return r, errors.Join(context.Cause(ctx), e)
-		}
+		partial = partial || sample.Failure != ""
 		usable = usable || len(sample.Metrics) > 0
-		if e != nil && phase.name != report.UDPThroughput {
+		if ctx.Err() != nil || errors.Is(e, protocol.ErrSessionRejected) {
+			return errors.Join(context.Cause(ctx), e)
+		}
+		if e != nil && !errors.Is(e, context.Canceled) && name != report.UDPThroughput {
 			// Never continue through an expired session just because the
 			// failed data socket could not convey an HTTP status.
 			check, stop := context.WithTimeout(ctx, 5*time.Second)
@@ -145,11 +133,46 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 			health := c.Control(check, "/status", &active)
 			stop()
 			if errors.Is(health, protocol.ErrSessionRejected) {
-				return r, errors.Join(e, health)
+				return errors.Join(e, health)
 			}
 		}
-		if sample.Failure != "" {
-			partial = true
+		return nil
+	}
+
+	// Only UDP uses the control channel. Join both probes before recording
+	// results or starting any request that could load the measured path.
+	p.Begin("[1-2/5] TCP handshakes", c.Plan.Handshakes)
+	probeCtx, stopProbes := context.WithCancel(ctx)
+	var group sync.WaitGroup
+	var tcpResult report.Result
+	var tcpErr error
+	group.Go(func() { tcpResult, tcpErr = tcp.Measure(probeCtx, c) })
+	udpResult, udpErr := udp.MeasureLatency(probeCtx, c)
+	if errors.Is(udpErr, protocol.ErrSessionRejected) {
+		stopProbes()
+	}
+	group.Wait()
+	stopProbes()
+	udpErr = record(report.UDPLatency, udpResult, udpErr)
+	tcpErr = record(report.TCPLatency, tcpResult, tcpErr)
+	if err := errors.Join(udpErr, tcpErr); err != nil {
+		return r, err
+	}
+
+	for _, phase := range []struct {
+		name    string
+		measure func(context.Context, *benchmark.Client) (report.Result, error)
+	}{
+		{report.HTTPS, https.Measure},
+		{report.TCPThroughput, throughput.Measure},
+		{report.UDPThroughput, udp.MeasureThroughput},
+	} {
+		if ctx.Err() != nil {
+			return r, ctx.Err()
+		}
+		sample, e := phase.measure(ctx, c)
+		if err := record(phase.name, sample, e); err != nil {
+			return r, err
 		}
 	}
 	if !usable {

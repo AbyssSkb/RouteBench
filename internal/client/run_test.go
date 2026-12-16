@@ -164,7 +164,7 @@ func TestEndToEnd(t *testing.T) {
 	}
 	m := parsed.Metrics.TCPThroughput
 	for _, stage := range []rate{m.Download.Single, m.Download.Parallel, m.Upload.Single, m.Upload.Parallel} {
-		if stage.Mean <= 0 || stage.LoadedUDP.Sent <= 0 || stage.IdleTCP.Attempts < 20 || stage.IdleTCP.P95 <= 0 {
+		if stage.Mean <= 0 || stage.LoadedUDP.Sent <= 0 || stage.IdleTCP.Attempts != 40 || stage.IdleTCP.P95 <= 0 {
 			t.Fatalf("missing goodput or load probes: %+v", m)
 		}
 	}
