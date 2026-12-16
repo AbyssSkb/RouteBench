@@ -10,7 +10,7 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/platform"
 )
 
-const Version = "0.7.0"
+const Version = "0.7.1"
 const DefaultPort = "8443"
 const Name = "routebench/3"
 const UDPEchoTimeout = 2 * time.Second

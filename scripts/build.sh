@@ -1,28 +1,17 @@
 #!/bin/sh
-# Usage: scripts/build.sh https://downloads.example.org/routebench/v1 dist
+# Usage: scripts/build.sh dist
 set -eu
 export LC_ALL=C
 umask 022
 
-if [ "$#" -ne 2 ] || [ -z "$2" ]; then
-    echo "usage: $0 HTTPS_BASE_URL OUTPUT_DIRECTORY" >&2
+if [ "$#" -ne 1 ] || [ -z "$1" ]; then
+    echo "usage: $0 OUTPUT_DIRECTORY" >&2
     exit 2
 fi
 
-# The URL is substituted literally into sed and two single-quoted strings.
-# Permit a DNS name, IPv4 or bracketed IPv6, optional port, and simple path.
-base=${1%/}
-case $base in
-    *[[:space:]]*) base= ;;
-esac
-if ! printf '%s\n' "$base" | grep -Eq '^https://([a-zA-Z0-9][a-zA-Z0-9.-]*|\[[0-9a-fA-F:.]+\])(:[0-9]{1,5})?(/[a-zA-Z0-9._~+-]+)*$'; then
-    echo 'expected an HTTPS base URL without credentials, query or fragment' >&2
-    exit 2
-fi
-
-case $2 in
-    /*) out=$2 ;;
-    *)  out=$PWD/$2 ;;
+case $1 in
+    /*) out=$1 ;;
+    *)  out=$PWD/$1 ;;
 esac
 case $0 in
     /*) script=$0 ;;
@@ -85,6 +74,8 @@ for os in darwin linux windows android; do
         printf 's|@%s@|%s|g\n' "$target" "$hash" >> "$stage/pins.sed"
     done
 done
+version=$(go run -mod=readonly ./cmd/routebench version)
+base=https://github.com/AbyssSkb/RouteBench/releases/download/v${version%% *}
 printf 's|@base@|%s|g\n' "$base" >> "$stage/pins.sed"
 for name in routebench.sh routebench.ps1; do
     sed -f "$stage/pins.sed" "scripts/launcher/$name.in" > "$stage/$name"
@@ -92,4 +83,8 @@ for name in routebench.sh routebench.ps1; do
 done
 sh -n "$stage/routebench.sh"
 chmod 755 "$stage/routebench.sh"
-mv -f "$stage"/routebench* "$stage/SHA256SUMS" "$out/"
+install -m 755 scripts/install.sh "$stage/install.sh"
+digest "$stage/install.sh"
+install -m 644 scripts/install.ps1 "$stage/install.ps1"
+digest "$stage/install.ps1"
+mv -f "$stage"/routebench* "$stage"/install.* "$stage/SHA256SUMS" "$out/"

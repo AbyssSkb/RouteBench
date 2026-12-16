@@ -2,65 +2,89 @@
 
 Measure latency, jitter, packet loss, throughput, and HTTPS response times between your device and a VPS. Each run prints a summary and saves a JSON report.
 
-## Install on the VPS
+## Install
 
-Choose one of the following:
+**Linux and macOS** (`~/.local/bin`) · **Android with Termux** (`$PREFIX/bin`)
 
-- **Download a binary** from [GitHub Releases](https://github.com/AbyssSkb/RouteBench/releases/latest) for your OS and architecture. Rename it to `routebench` and run `chmod +x routebench` on Linux or macOS.
-- **Build from source** with Go 1.25 or later:
+```sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/AbyssSkb/RouteBench/main/scripts/install.sh
+sh install.sh
+```
 
-  ```sh
-  git clone https://github.com/AbyssSkb/RouteBench.git
-  cd RouteBench
-  go build -o routebench ./cmd/routebench
-  ```
+**Windows PowerShell** (`%LOCALAPPDATA%\RouteBench`)
+
+```powershell
+curl.exe -fsSLo install.ps1 https://raw.githubusercontent.com/AbyssSkb/RouteBench/main/scripts/install.ps1
+.\install.ps1
+```
+
+### Manage an installation
+
+Run these commands from the directory where you saved the script.
+
+| Action | Linux, macOS, Termux | PowerShell |
+|---|---|---|
+| Check for updates | `sh install.sh check` | `.\install.ps1 check` |
+| Update to the latest release | `sh install.sh update` | `.\install.ps1 update` |
+| Switch to a specific release | `sh install.sh update vX.Y.Z` | `.\install.ps1 update vX.Y.Z` |
+| Restore the previous version | `sh install.sh rollback` | `.\install.ps1 rollback` |
+| Uninstall | `sh install.sh uninstall` | `.\install.ps1 uninstall` |
+
+Restart any running server after updating or rolling back. Uninstalling leaves reports, certificates, and quota data intact.
+
+### Manual installation
+
+[Download a binary](https://github.com/AbyssSkb/RouteBench/releases/latest) or build from source with Go 1.25+:
+
+```sh
+git clone https://github.com/AbyssSkb/RouteBench.git
+cd RouteBench
+go build -o routebench ./cmd/routebench
+```
 
 ## Start the server
 
-```sh
-./routebench serve
-```
+Allow trusted clients to reach the same port over TCP and UDP (default: **8443**). If `routebench` isn't on `PATH`, use its full path.
 
-Allow trusted clients to reach port **8443** over both TCP and UDP. Use the same release on both ends. A single test can transfer several GiB.
+| Task | Command |
+|---|---|
+| Start with defaults | `routebench serve` |
+| Listen on port 18444 | `routebench serve -listen :18444` |
+| Limit payload to 4 GiB per run and 16 GiB per day | `routebench serve -run-gib 4 -day-gib 16` |
+| Use an existing TLS certificate | `routebench serve -cert chain.pem -key key.pem` |
 
 ## Run a test
 
-On Linux, macOS, or Android with Termux, replace `VPS_IP` with your VPS's public IPv4 address:
+Replace `VPS_IP` with the server's IPv4 address. A test can transfer several GiB.
+
+**Without installing the client** (Linux, macOS, or Termux):
 
 ```sh
 curl -fsSL https://github.com/AbyssSkb/RouteBench/releases/latest/download/routebench.sh | sh -s -- VPS_IP
 ```
 
-The script verifies the downloaded binary's SHA-256 hash and removes the binary after the test.
+For a custom port, use `VPS_IP:18444`. For an older server, replace `latest/download` with `download/vX.Y.Z`.
 
-In Termux (Android 7.0+, ARM64 or x86-64), install `curl` and `coreutils` with `pkg install curl coreutils`. Run from your Termux home directory, not shared storage. The launcher selects a native Android binary that uses the system DNS resolver. Android may restrict access to interface and CPU statistics.
+**With the client installed:**
 
-If you already have the binary on your device, run it directly:
+| Task | Command |
+|---|---|
+| Test the default port | `routebench run VPS_IP` |
+| Test a custom port | `routebench run VPS_IP:18444` |
+| Save to a new JSON file | `routebench run -out report.json VPS_IP` |
+| Write JSON to stdout | `routebench run -out - VPS_IP` |
+| Bind to a network interface (macOS) | `routebench run -interface en0 VPS_IP` |
+| Pin an IPv4 address while keeping the hostname | `routebench run -ip VPS_IP bench.example.com` |
+| Verify the server certificate | `routebench run -ca ca.pem bench.example.com` |
+
+TLS encrypts traffic but does not verify the server's identity unless you supply `-ca`.
+
+## Reference
 
 ```sh
-./routebench run VPS_IP
+routebench version   # Software and protocol versions
+routebench help      # Commands and flags
+routebench method    # How measurements are calculated
 ```
-
-By default, TLS encrypts the connection but does not verify the server's identity. To verify a CA-signed server certificate, use `./routebench run -ca ca.pem HOST`.
-
-## Results
-
-The terminal shows the destination IP and port, live progress, and a summary. Diagnostics appear only for warnings or errors. The JSON report keeps the original target and separates `metrics`, `samples`, `environment`, and `diagnostics`. For example, to read single-stream download speed in Mbps:
-
-```sh
-./routebench run -out - VPS_IP | jq '.metrics.tcp_throughput.download.single.mean_mbps'
-```
-
-Progress and the summary go to stderr. `N/A` means unavailable, not zero. Partial runs keep verified streams but omit incomplete totals.
-
-- **TCP Throughput** excludes warm-up and drain. `Retrans` is the sender's retransmitted byte percentage including both, not packet loss.
-- **Latency Under Load** compares TCP handshake P95 with the 10 seconds immediately before each mode. UDP RTT P95 uses replies within two seconds; missing or late echoes count as timeouts, not directional loss.
-- **UDP Throughput** shows received rates and packet loss. Upload and download stop independently.
-
-See `./routebench help` for options and `./routebench method` for measurement details.
-
-## Build release assets
-
-Set `ANDROID_NDK_HOME` to an Android NDK installation (r27d or later) on macOS or x86-64 Linux. Run `sh scripts/build.sh HTTPS_BASE_URL dist` with the HTTPS directory that will serve the binaries. Android builds use cgo and API 24; the other platforms need only Go.
 
 [MIT License](LICENSE)

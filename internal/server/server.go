@@ -21,7 +21,7 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
 )
 
-const launcherURL = "https://github.com/AbyssSkb/RouteBench/releases/latest/download/routebench.sh"
+const launcherURL = "https://github.com/AbyssSkb/RouteBench/releases/download/v" + protocol.Version + "/routebench.sh"
 
 type Server struct {
 	Plan    protocol.Plan
