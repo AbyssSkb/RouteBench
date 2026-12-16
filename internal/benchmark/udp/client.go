@@ -142,8 +142,7 @@ func bind(ctx context.Context, c *benchmark.Client, index int, conn *net.UDPConn
 	return proof, nil
 }
 
-func measureStage(parent context.Context, c *benchmark.Client, index int, addr *net.UDPAddr) (sample, error) {
-	spec := stageAt(c.Plan, index)
+func measureStage(parent context.Context, c *benchmark.Client, index int, spec stageSpec, addr *net.UDPAddr) (sample, error) {
 	result := sample{PayloadBytes: spec.size, TargetMbps: spec.rate, PlannedPackets: spec.n}
 	ctx, cancel := context.WithTimeout(parent, spec.duration+25*time.Second)
 	defer cancel()

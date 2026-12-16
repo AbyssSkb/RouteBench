@@ -162,7 +162,7 @@ func getWeb(ctx context.Context, c *benchmark.Client, tr *http.Transport, id int
 
 func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 	n := c.Plan.HTTPSRequests
-	c.Progress.Begin("[4/4] HTTPS cold connections", n)
+	c.Progress.Begin("[3/5] HTTPS cold connections", n)
 	raw := webRun{Cold: make([]webSample, 0, n)}
 	var tr *http.Transport
 	for i := range n {
@@ -189,7 +189,7 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 	if n == 0 || raw.Cold[n-1].Failure != "" {
 		return raw.report(), errors.New("no warm connection for HTTP/2 page load")
 	}
-	c.Progress.Begin("[4/4] HTTP/2 connection reuse", 0)
+	c.Progress.Begin("[3/5] HTTP/2 connection reuse", 0)
 	probe := getWeb(ctx, c, tr, n)
 	raw.Reuse = &probe
 	if ctx.Err() != nil {
@@ -198,7 +198,7 @@ func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
 	if probe.Failure != "" {
 		return raw.report(), protocol.ResponseError(probe.Status, fmt.Sprintf("HTTP/2 reuse: %s", probe.Failure))
 	}
-	c.Progress.Begin("[4/4] HTTP/2 parallel load", ParallelRequests)
+	c.Progress.Begin("[3/5] HTTP/2 parallel load", ParallelRequests)
 	raw.Parallel = make([]webSample, ParallelRequests)
 	start := make(chan struct{})
 	var group sync.WaitGroup

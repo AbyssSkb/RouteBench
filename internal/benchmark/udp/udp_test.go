@@ -50,10 +50,10 @@ func TestStepStopsAboveFivePercentWithoutDiscardingResults(t *testing.T) {
 		s.UploadReceipts = s.UploadReceipts[:spec.n-lost]
 		r := report.NewResult()
 		stop, err := recordStep(&r, spec, s, "upload", "UDP upload 1 Mbps")
-		if err != nil || stop != (lost > 5) || r.Metrics["steps.upload.1.loss_pct"] != float64(lost) {
+		if err != nil || stop != (lost > 5) || r.Metrics["upload.1.loss_pct"] != float64(lost) {
 			t.Fatalf("lost %d: stop=%v err=%v metrics=%v", lost, stop, err, r.Metrics)
 		}
-		if rate, ok := r.Metrics["steps.upload.1.received_mbps"]; !ok || math.Abs(rate-float64(100-lost)/100) > 1e-9 {
+		if rate, ok := r.Metrics["upload.1.received_mbps"]; !ok || math.Abs(rate-float64(100-lost)/100) > 1e-9 {
 			t.Fatalf("lost %d: received %v Mbps", lost, rate)
 		}
 	}
@@ -64,11 +64,11 @@ func TestUDPSenderShortfallIsNotLoss(t *testing.T) {
 	spec := stageSpec{rate: 1, size: 1200, n: 100, duration: time.Second, up: true}
 	tx := transmission{SentNS: []int64{0, 100}, DurationNS: int64(time.Second)}
 	rx := []packetEvent{{0, 0, 100}, {1, 100, 200}}
-	x, limited, err := recordStream(&r, "steps.upload.1.", "UDP upload 1 Mbps", spec, tx, rx, socketDrops{})
-	if err != nil || !limited || x.loss() != 0 || r.Metrics["steps.upload.1.unsent"] != 98 {
+	x, limited, err := recordStream(&r, "upload.1.", "UDP upload 1 Mbps", spec, tx, rx, socketDrops{})
+	if err != nil || !limited || x.loss() != 0 || r.Metrics["upload.1.unsent"] != 98 {
 		t.Fatalf("shortfall charged to network: %v %+v", err, r)
 	}
-	if math.Abs(r.Metrics["steps.upload.1.loss_iid_upper_95_pct"]-100*(1-math.Sqrt(.05))) > 1e-9 {
+	if math.Abs(r.Metrics["upload.1.loss_iid_upper_95_pct"]-100*(1-math.Sqrt(.05))) > 1e-9 {
 		t.Fatal("upper bound not based on actual sends")
 	}
 	for _, bad := range []packetEvent{{2, 200, 200}, {1, 99, 200}, {1, 100, 90}} {
@@ -149,8 +149,8 @@ func TestUDPBackpressure(t *testing.T) {
 			t.Fatal("did not back off and resume", err, tx.BufferErrors, len(rx))
 		}
 		r := report.NewResult()
-		x, limited, err := recordStream(&r, "steps.upload.10.", "UDP upload 10 Mbps", spec, tx, rx, socketDrops{})
-		if err != nil || !limited || x.loss() != 0 || r.Metrics["steps.upload.10.unsent"] != float64(spec.n-len(rx)) || r.Metrics["steps.upload.10.buffer_errors"] != 3 {
+		x, limited, err := recordStream(&r, "upload.10.", "UDP upload 10 Mbps", spec, tx, rx, socketDrops{})
+		if err != nil || !limited || x.loss() != 0 || r.Metrics["upload.10.unsent"] != float64(spec.n-len(rx)) || r.Metrics["upload.10.buffer_errors"] != 3 {
 			t.Fatal(err, r.Metrics)
 		}
 		tx, err = send(t.Context(), spec, [16]byte{}, uploadPacket, time.Now(), func([]byte) error { return syscall.ENOBUFS })
@@ -158,8 +158,8 @@ func TestUDPBackpressure(t *testing.T) {
 			t.Fatal("unexpected successful sends", err)
 		}
 		r = report.NewResult()
-		_, _, err = recordStream(&r, "steps.upload.10.", "UDP upload 10 Mbps", spec, tx, nil, socketDrops{})
-		if _, ok := r.Metrics["steps.upload.10.loss_pct"]; ok || err == nil || r.Metrics["steps.upload.10.unsent"] != 100 {
+		_, _, err = recordStream(&r, "upload.10.", "UDP upload 10 Mbps", spec, tx, nil, socketDrops{})
+		if _, ok := r.Metrics["upload.10.loss_pct"]; ok || err == nil || r.Metrics["upload.10.unsent"] != 100 {
 			t.Fatal("false loss denominator")
 		}
 		_, err = send(t.Context(), spec, [16]byte{}, uploadPacket, time.Now(), func([]byte) error { return syscall.EACCES })

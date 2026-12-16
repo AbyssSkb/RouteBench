@@ -10,23 +10,24 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AbyssSkb/RouteBench/internal/benchmark/throughput"
 	"github.com/AbyssSkb/RouteBench/internal/benchmark/udp"
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
 )
 
 func TestPhaseIsolation(t *testing.T) {
 	c, s := localPair(t, scaledPlan(), 32<<30)
-	// Exercise real HTTP/2 error handling, then real TLS uploads and HTTPS.
+	// Exercise real HTTP/2 error handling, HTTPS, and subsequent TLS uploads.
 	s.Mux.HandleFunc("GET /udp/run", func(w http.ResponseWriter, r *http.Request) { http.Error(w, "UDP control failed", 502) })
 	for _, path := range []string{"GET /bulk/0/0", "GET /bulk/4/0"} {
 		s.Mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "gateway timeout", 504) })
 	}
 	var logs bytes.Buffer
 	r, err := Run(t.Context(), c, &logs)
-	if err != nil || r.Status != "partial" || r.Phases["udp"].Failure == "" || !strings.Contains(r.Phases["throughput"].Failure, "duplex") {
+	if err != nil || r.Status != "partial" || r.Phases["udp_latency"].Failure == "" || r.Phases["udp_throughput"].Failure == "" || !strings.Contains(r.Phases["tcp_throughput"].Failure, "duplex") {
 		t.Fatal(err, r.Status, r.Problems)
 	}
-	m := r.Phases["throughput"].Metrics
+	m := r.Phases["tcp_throughput"].Metrics
 	for _, missing := range []string{"download.single.mean_mbps", "download.single_to_parallel_ratio_pct", "full_duplex.download.mean_mbps", "full_duplex.upload.reduction_vs_single_pct"} {
 		if _, ok := m[missing]; ok {
 			t.Fatal("invented derived metric", missing)
@@ -47,7 +48,7 @@ func TestPhaseIsolation(t *testing.T) {
 	if err := json.Unmarshal(b.Bytes(), &doc); err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"udp", "throughput"} {
+	for _, name := range []string{"udp_latency", "tcp_throughput", "udp_throughput"} {
 		if doc.Diagnostics.Phases[name].Failure != r.Phases[name].Failure {
 			t.Errorf("lost %s error details", name)
 		}
@@ -91,6 +92,66 @@ func TestLoadProbesAfterAbandonedUDPChallenge(t *testing.T) {
 	var end protocol.FinalState
 	if err := c.Control(t.Context(), "/end", &end); err != nil || end.Used == 0 {
 		t.Fatal("load probe traffic was not accounted for", err, end.Used)
+	}
+}
+
+func TestUploadFailureAfterQuotaStop(t *testing.T) {
+	c, _ := localPair(t, scaledPlan(), 1)
+	defer c.HTTP.CloseIdleConnections()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	var env protocol.Envelope
+	if err := c.Control(ctx, "/start", &env); err != nil {
+		t.Fatal(err)
+	}
+	c.Token = env.Token
+	var ok bool
+	if err := c.Control(ctx, "/bulk/abandon/0", &ok); err != nil || !ok {
+		t.Fatal("cannot skip download", err)
+	}
+	conn, err := throughput.OpenStream(ctx, c, 1, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	deadline, _ := ctx.Deadline()
+	if err := conn.SetDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Write([]byte{'G'}); err != nil {
+		t.Fatal(err)
+	}
+	var ack [1]byte
+	if _, err := io.ReadFull(conn, ack[:]); err != nil || ack[0] != 'A' {
+		t.Fatal("missing barrier acknowledgement", err)
+	}
+	// The server reserves a whole frame on its first byte, then cancels
+	// the session. No stream summary can cross the closed data socket.
+	if _, err := conn.Write([]byte{0}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Read(ack[:]); err == nil {
+		t.Fatal("upload continued past the budget")
+	}
+	var failures []struct {
+		Stream          int
+		Phase, Category string
+	}
+	const path = "/bulk/failure?stage=1"
+	c.Token = ""
+	if err := c.Control(ctx, path, &failures); err == nil {
+		t.Fatal("diagnostics disclosed without a session token")
+	}
+	c.Token = env.Token
+	if err := c.Control(ctx, path, &failures); err != nil || len(failures) != 1 || failures[0].Stream != 0 || failures[0].Phase == "" || failures[0].Category != "payload reservation failed" {
+		t.Fatalf("lost server upload failure: %+v, %v", failures, err)
+	}
+	var end protocol.FinalState
+	if err := c.Control(ctx, "/end", &end); err != nil || !end.Limited {
+		t.Fatal("missing final quota status", err, end)
+	}
+	if err := c.Control(ctx, path, &failures); err == nil {
+		t.Fatal("diagnostics remained accessible after session settlement")
 	}
 }
 

@@ -36,7 +36,13 @@ const (
 	drainIdle       = 10 * time.Second
 	drainLimit      = 30 * time.Second
 	blockSize       = (64 << 10) - 1 // frame including tag fills four full TLS records
-	upgradeProtocol = "routebench-bulk/2"
+	upgradeProtocol = "routebench-bulk/3"
+)
+
+var (
+	errFrame       = errors.New("invalid throughput frame")
+	errReservation = errors.New("payload reservation failed")
+	errEarlyEnd    = errors.New("throughput stream ended early")
 )
 
 func OpenStream(ctx context.Context, c *benchmark.Client, stage, slot int) (*tls.Conn, error) {
@@ -85,7 +91,7 @@ func expectFrame(r io.Reader, want byte) error {
 		return err
 	}
 	if b[0] != want {
-		return errors.New("unexpected throughput frame")
+		return errFrame
 	}
 	return nil
 }
@@ -112,14 +118,23 @@ func send(conn net.Conn, r io.Reader, end time.Time, take func(int64) bool) (sen
 	before := platform.TCPInfo(conn)
 	for time.Now().Before(end) {
 		if take != nil && !take(blockSize) {
-			return tx, errors.New("throughput budget exceeded")
+			return tx, errReservation
 		}
-		if _, err := conn.Write(block); err != nil {
+		n, err := conn.Write(block)
+		tx.Bytes += int64(max(0, n-1)) // exclude the frame tag, even on a partial write
+		if err != nil {
 			return tx, err
 		}
-		tx.Bytes += blockSize
+		if n != len(block) {
+			return tx, io.ErrShortWrite
+		}
 	}
 	if _, err := conn.Write([]byte{1}); err != nil {
+		return tx, err
+	}
+	// A final block can reach the receiver just before its hard drain cap.
+	// Leave room for the acknowledgement without extending payload writes.
+	if err := conn.SetReadDeadline(end.Add(drainLimit + setupTimeout)); err != nil {
 		return tx, err
 	}
 	if err := expectFrame(r, 'D'); err != nil {
@@ -151,25 +166,15 @@ func receive(conn net.Conn, r io.Reader, epoch time.Time, p protocol.Plan, take 
 			break
 		}
 		if head[0] != 0 {
-			return rx, errors.New("invalid throughput payload frame")
+			return rx, errFrame
 		}
 		if take != nil && !take(blockSize) {
-			return rx, errors.New("throughput budget exceeded")
+			return rx, errReservation
 		}
 		for remaining := blockSize; remaining > 0; {
 			n, err := r.Read(buf[:remaining])
-			if err != nil {
-				return rx, err
-			}
 			elapsed := time.Since(epoch)
-			if elapsed >= windowEnd && !drainCapped {
-				deadline := min(elapsed+drainIdle, windowEnd+drainLimit)
-				if err := conn.SetReadDeadline(epoch.Add(deadline)); err != nil {
-					return rx, err
-				}
-				drainCapped = deadline == windowEnd+drainLimit
-			}
-			if rx.Bytes == 0 {
+			if n > 0 && rx.Bytes == 0 {
 				rx.FirstNS = int64(elapsed)
 			}
 			if t := elapsed - p.Warmup; t >= 0 && t < p.Window {
@@ -177,24 +182,39 @@ func receive(conn net.Conn, r io.Reader, epoch time.Time, p protocol.Plan, take 
 			}
 			remaining -= n
 			rx.Bytes += int64(n)
+			// A reader may deliver the final bytes and an error together.
+			if err != nil {
+				return rx, err
+			}
+			if n > 0 && elapsed >= windowEnd && !drainCapped {
+				deadline := min(elapsed+drainIdle, windowEnd+drainLimit)
+				if err := conn.SetReadDeadline(epoch.Add(deadline)); err != nil {
+					return rx, err
+				}
+				drainCapped = deadline == windowEnd+drainLimit
+			}
 		}
 	}
 	rx.EndNS = int64(time.Since(epoch))
-	if time.Duration(rx.EndNS) < p.Warmup+p.Window {
-		return rx, errors.New("throughput stream ended early")
+	if time.Duration(rx.EndNS) < windowEnd {
+		return rx, errEarlyEnd
+	}
+	if err := conn.SetWriteDeadline(time.Now().Add(setupTimeout)); err != nil {
+		return rx, err
 	}
 	_, err := conn.Write([]byte{'D'})
 	return rx, err
 }
 
 type stream struct {
-	AckNS        int64         `json:"ack_ns"`
-	Tx           senderStats   `json:"sender"`
-	Rx           receiverStats `json:"receiver"`
-	Verified     bool          `json:"verified"`
-	FailurePhase string        `json:"failure_phase,omitempty"`
-	Failure      string        `json:"failure,omitempty"`
-	Timeout      bool          `json:"timeout,omitempty"`
+	AckNS         int64          `json:"ack_ns"`
+	Tx            senderStats    `json:"sender"`
+	Rx            receiverStats  `json:"receiver"`
+	Verified      bool           `json:"verified"`
+	FailurePhase  string         `json:"failure_phase,omitempty"`
+	Failure       string         `json:"failure,omitempty"`
+	Timeout       bool           `json:"timeout,omitempty"`
+	ServerFailure *serverFailure `json:"server_failure,omitempty"`
 }
 
 func (s *stream) fail(phase string, err error) error {
@@ -205,6 +225,18 @@ func (s *stream) fail(phase string, err error) error {
 	return fmt.Errorf("%s: %w", phase, err)
 }
 
+func transferPhase(epoch time.Time, p protocol.Plan) string {
+	elapsed := time.Since(epoch)
+	switch {
+	case elapsed < p.Warmup:
+		return "warmup"
+	case elapsed < p.Warmup+p.Window:
+		return "measurement"
+	default:
+		return "drain"
+	}
+}
+
 func (s *stream) run(conn net.Conn, epoch time.Time, p protocol.Plan, down bool) (err error) {
 	phase := "barrier"
 	defer func() {
@@ -213,19 +245,11 @@ func (s *stream) run(conn net.Conn, epoch time.Time, p protocol.Plan, down bool)
 			return
 		}
 		if phase == "transfer" {
-			elapsed := time.Since(epoch)
-			switch {
-			case elapsed < p.Warmup:
-				phase = "warmup"
-			case elapsed < p.Warmup+p.Window:
-				phase = "measurement"
-			default:
-				phase = "drain"
-			}
+			phase = transferPhase(epoch, p)
 		}
 		err = s.fail(phase, err)
 	}()
-	if err := conn.SetDeadline(epoch.Add(p.Warmup + p.Window + drainLimit)); err != nil {
+	if err := conn.SetDeadline(epoch.Add(p.Warmup)); err != nil {
 		return err
 	}
 	if _, err := conn.Write([]byte{'G'}); err != nil {
@@ -239,24 +263,30 @@ func (s *stream) run(conn net.Conn, epoch time.Time, p protocol.Plan, down bool)
 	if time.Duration(s.AckNS) >= p.Warmup {
 		return errors.New("throughput barrier missed warmup")
 	}
-	dec := json.NewDecoder(io.LimitReader(conn, 64<<10))
+	// The upload sender's end and write deadline use the same clock. ACK
+	// follows the server epoch, so this covers the receiver's whole window.
+	end := ack.Add(p.Warmup + p.Window)
+	if err := conn.SetDeadline(end.Add(drainLimit)); err != nil {
+		return err
+	}
 	phase = "transfer"
+	var summary any
 	if down {
 		s.Rx, err = receive(conn, conn, epoch, p, nil)
-		if err == nil {
-			phase = "summary"
-			err = dec.Decode(&s.Tx)
-		}
+		summary = &s.Tx
 	} else {
-		// ACK is at or after the server epoch. Sending through ACK+duration
-		// guarantees coverage of the complete receiver window without clock sync.
-		s.Tx, err = send(conn, conn, ack.Add(p.Warmup+p.Window), nil)
-		if err == nil {
-			phase = "summary"
-			err = dec.Decode(&s.Rx)
-		}
+		s.Tx, err = send(conn, conn, end, nil)
+		summary = &s.Rx
 	}
 	if err != nil {
+		return err
+	}
+	// The payload drain deadline is not a deadline for the JSON summary.
+	phase = "summary"
+	if err := conn.SetReadDeadline(time.Now().Add(setupTimeout)); err != nil {
+		return err
+	}
+	if err := json.NewDecoder(io.LimitReader(conn, 64<<10)).Decode(summary); err != nil {
 		return err
 	}
 	phase = "validation"

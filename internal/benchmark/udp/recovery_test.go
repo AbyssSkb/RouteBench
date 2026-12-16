@@ -1,6 +1,7 @@
 package udp
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"net"
 	"net/http"
@@ -80,8 +81,8 @@ func TestUDPLoadAfterInterruptedStage(t *testing.T) {
 				s.run(struct{ http.ResponseWriter }{httptest.NewRecorder()}, recoveryRequest("run", proof))
 			}
 
-			id := recoveryOpen(t, s, stageCount, 200)
-			for _, stage := range []int{0, 1, stageCount} {
+			id := recoveryOpen(t, s, loadStage, 200)
+			for _, stage := range []int{0, 1, loadStage} {
 				recoveryOpen(t, s, stage, 409)
 			}
 			var hello [helloSize]byte
@@ -106,8 +107,72 @@ func TestUDPLoadAfterInterruptedStage(t *testing.T) {
 			if !s.current().receive(probe[:], peer, time.Now(), false, 0) || probe[16] != echoPacket {
 				t.Fatal("missing load echo")
 			}
+			upload := recoveryOpen(t, s, firstUpload, 200)
+			probe[16] = uploadPacket
+			probe[20] = 1
+			if s.current().receive(probe[:], peer, time.Now(), false, 0) {
+				t.Fatal("load echoes survived the start of throughput")
+			}
+			recoveryProof(t, s, peer, upload)
+			for _, stage := range []int{0, loadStage, firstUpload, firstUpload + 1, firstDownload} {
+				recoveryOpen(t, s, stage, 409)
+			}
 		})
 	}
+}
+
+func TestUDPThroughputAfterAbandonedPhase(t *testing.T) {
+	peer := netip.MustParseAddrPort("127.0.0.1:9000")
+	for _, abandoned := range []int{-1, 0, loadStage} {
+		s := recoveryServer(t)
+		if abandoned >= 0 {
+			recoveryOpen(t, s, abandoned, 200)
+		}
+		recoveryOpen(t, s, firstUpload+1, 409)
+		recoveryOpen(t, s, firstDownload, 409)
+		id := recoveryOpen(t, s, firstUpload, 200)
+		proof := recoveryProof(t, s, peer, id)
+		w := httptest.NewRecorder()
+		s.run(w, recoveryRequest("run", proof))
+		if w.Body.String() != "ok" {
+			t.Fatalf("abandoned stage %d blocked throughput: %d", abandoned, w.Code)
+		}
+		w = httptest.NewRecorder()
+		s.result(w, recoveryRequest("result", proof))
+		if w.Code != http.StatusOK {
+			t.Fatal("could not finish first upload", w.Code)
+		}
+		recoveryOpen(t, s, loadStage, 409)
+		recoveryOpen(t, s, firstUpload, 409)
+		recoveryOpen(t, s, firstDownload, 200)
+		recoveryOpen(t, s, firstUpload+1, 409)
+	}
+}
+
+func TestUDPLoadAfterSlowDrains(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := recoveryServer(t)
+		peer := netip.MustParseAddrPort("127.0.0.1:9000")
+		id := recoveryOpen(t, s, loadStage, 200)
+		proof := recoveryProof(t, s, peer, id)
+		s.run(httptest.NewRecorder(), recoveryRequest("run", proof))
+		var b [64]byte
+		copy(b[:], id[:])
+		b[16] = uploadPacket
+		const elapsed = 6 * time.Minute
+		binary.BigEndian.PutUint32(b[17:], uint32(elapsed/loadTick))
+		if s.current().receive(b[:], peer, time.Now(), false, 0) {
+			t.Fatal("future probe echoed before its slot")
+		}
+		time.Sleep(elapsed)
+		if !s.current().receive(b[:], peer, time.Now(), false, 0) {
+			t.Fatal("load echo expired during a long transfer")
+		}
+		b[16] = uploadPacket
+		if s.current().receive(b[:], peer, time.Now(), false, 0) {
+			t.Fatal("replayed late load echo")
+		}
+	})
 }
 
 type openDuringFlush struct {
@@ -126,7 +191,7 @@ func TestUDPLoadSupersedesPendingRun(t *testing.T) {
 	proof := recoveryProof(t, s, peer, recoveryOpen(t, s, 0, 200))
 	var id [16]byte
 	w := openDuringFlush{httptest.NewRecorder(), func() {
-		id = recoveryOpen(t, s, stageCount, 200)
+		id = recoveryOpen(t, s, loadStage, 200)
 	}}
 	s.run(w, recoveryRequest("run", proof))
 	if w.Body.Len() != 0 {
@@ -153,7 +218,7 @@ func TestUDPLoadStopsActiveSender(t *testing.T) {
 		go s.run(w, recoveryRequest("run", proof))
 		synctest.Wait() // The sender is waiting for the second packet's slot.
 
-		r := recoveryRequest("open?stage="+strconv.Itoa(stageCount), "")
+		r := recoveryRequest("open?stage="+strconv.Itoa(loadStage), "")
 		r.Header.Set("Authorization", "Bearer wrong")
 		denied := httptest.NewRecorder()
 		s.open(denied, r)
@@ -163,7 +228,7 @@ func TestUDPLoadStopsActiveSender(t *testing.T) {
 			t.Fatal("unauthorized open interrupted the active sender", denied.Code, charged)
 		}
 
-		id := recoveryOpen(t, s, stageCount, 200)
+		id := recoveryOpen(t, s, loadStage, 200)
 		time.Sleep(2 * protocol.Standard.UDPTick)
 		synctest.Wait()
 		var stale [64]byte

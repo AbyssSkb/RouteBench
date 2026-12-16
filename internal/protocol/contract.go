@@ -10,9 +10,9 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/platform"
 )
 
-const Version = "0.6.0"
+const Version = "0.7.0"
 const DefaultPort = "8443"
-const Name = "routebench/2"
+const Name = "routebench/3"
 const UDPEchoTimeout = 2 * time.Second
 
 // UDPStepMbps sets the target rates in wire order for each direction.

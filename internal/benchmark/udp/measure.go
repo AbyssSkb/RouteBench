@@ -10,81 +10,104 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/report"
 )
 
-func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
-	r := report.NewResult()
+type series struct {
+	report.Result
+	addr    *net.UDPAddr
+	samples []sample
+}
+
+func newSeries(c *benchmark.Client, capacity int) (series, error) {
 	addr, err := net.ResolveUDPAddr("udp4", c.Addr)
+	return series{Result: report.NewResult(), addr: addr, samples: make([]sample, 0, capacity)}, err
+}
+
+func (s *series) collect(ctx context.Context, c *benchmark.Client, index int, spec stageSpec) (*sample, error) {
+	result, err := measureStage(ctx, c, index, spec, s.addr)
+	result.ClientBuffers.report(&s.Result, "client")
+	result.ServerBuffers.report(&s.Result, "server")
 	if err != nil {
-		return r, err
+		// Retain socket diagnostics, not unverified observations.
+		result.Failure = err.Error()
+		result.observations = nil
 	}
-	samples := make([]sample, 0, stageCount)
+	s.samples = append(s.samples, result)
+	s.Raw = s.samples
+	if err != nil {
+		return nil, fmt.Errorf("UDP stage %d: %w", index, err)
+	}
+	return &s.samples[len(s.samples)-1], nil
+}
+
+func MeasureLatency(ctx context.Context, c *benchmark.Client) (report.Result, error) {
+	s, err := newSeries(c, len(payloadSizes))
+	if err != nil {
+		return s.Result, err
+	}
 	var upTotal, downTotal counts
 	var allRTT []int64
 	var attempts int
-	for i := 0; i < stageCount; i++ {
+	for i := range payloadSizes {
 		spec := stageAt(c.Plan, i)
-		var label, direction string
-		if spec.rate == 0 {
-			label = fmt.Sprintf("UDP bidirectional · %d B", spec.size)
-		} else {
-			direction = "upload"
+		c.Progress.Begin(fmt.Sprintf("[2/5] UDP latency & loss · %d B", spec.size), 0)
+		result, err := s.collect(ctx, c, i, spec)
+		if err != nil {
+			return s.Result, err
+		}
+		prefix := fmt.Sprintf("%d.", spec.size)
+		up, _, err := recordStream(&s.Result, prefix+"upload.", fmt.Sprintf("UDP upload %d B", spec.size), spec, result.Upload, result.UploadReceipts, result.ServerDrops)
+		if err != nil {
+			return s.Result, err
+		}
+		down, _, err := recordStream(&s.Result, prefix+"download.", fmt.Sprintf("UDP download %d B", spec.size), spec, result.Download, result.DownloadReceipts, result.ClientDrops)
+		if err != nil {
+			return s.Result, err
+		}
+		upTotal.add(up.counts)
+		downTotal.add(down.counts)
+		times, err := roundTripTimes(result.Upload.SentNS, up.first, result.EchoReceipts)
+		if err != nil {
+			return s.Result, err
+		}
+		echoes := (len(result.Upload.SentNS) + echoEvery - 1) / echoEvery
+		reportRTT(s.Metrics, prefix, echoes, times)
+		allRTT = append(allRTT, times...)
+		attempts += echoes
+	}
+	upTotal.report(s.Metrics, "upload.")
+	downTotal.report(s.Metrics, "download.")
+	reportRTT(s.Metrics, "", attempts, allRTT)
+	return s.Result, ctx.Err()
+}
+
+func MeasureThroughput(ctx context.Context, c *benchmark.Client) (report.Result, error) {
+	s, err := newSeries(c, stageCount-firstUpload)
+	if err != nil {
+		return s.Result, err
+	}
+	for _, start := range []int{firstUpload, firstDownload} {
+		for i := range protocol.UDPStepMbps {
+			index := start + i
+			spec := stageAt(c.Plan, index)
+			direction := "upload"
 			if spec.down {
 				direction = "download"
 			}
-			label = fmt.Sprintf("UDP %s %d Mbps", direction, spec.rate)
-		}
-		c.Progress.Begin("[2/4] "+label, 0)
-		result, err := measureStage(ctx, c, i, addr)
-		result.ClientBuffers.report(&r, "client")
-		result.ServerBuffers.report(&r, "server")
-		if err != nil {
-			// Retain socket diagnostics, not unverified observations.
-			result.Failure = err.Error()
-			result.observations = nil
-		}
-		samples = append(samples, result)
-		r.Raw = samples
-		if err != nil {
-			return r, fmt.Errorf("UDP stage %d: %w", i, err)
-		}
-		if spec.rate == 0 {
-			prefix := fmt.Sprintf("baseline.%d.", spec.size)
-			up, _, err := recordStream(&r, prefix+"upload.", fmt.Sprintf("UDP upload %d B", spec.size), spec, result.Upload, result.UploadReceipts, result.ServerDrops)
+			label := fmt.Sprintf("%s %d Mbps", direction, spec.rate)
+			c.Progress.Begin("[5/5] UDP throughput · "+label, 0)
+			result, err := s.collect(ctx, c, index, spec)
 			if err != nil {
-				return r, err
+				return s.Result, err
 			}
-			down, _, err := recordStream(&r, prefix+"download.", fmt.Sprintf("UDP download %d B", spec.size), spec, result.Download, result.DownloadReceipts, result.ClientDrops)
+			stop, err := recordStep(&s.Result, spec, *result, direction, "UDP "+label)
 			if err != nil {
-				return r, err
+				return s.Result, err
 			}
-			upTotal.add(up.counts)
-			downTotal.add(down.counts)
-			times, err := roundTripTimes(result.Upload.SentNS, up.first, result.EchoReceipts)
-			if err != nil {
-				return r, err
-			}
-			echoes := (len(result.Upload.SentNS) + echoEvery - 1) / echoEvery
-			reportRTT(r.Metrics, prefix, echoes, times)
-			allRTT = append(allRTT, times...)
-			attempts += echoes
-			if i == firstUpload-1 {
-				upTotal.report(r.Metrics, "baseline.upload.")
-				downTotal.report(r.Metrics, "baseline.download.")
-				reportRTT(r.Metrics, "baseline.", attempts, allRTT)
-			}
-			continue
-		}
-		stop, err := recordStep(&r, spec, result, direction, label)
-		if err != nil {
-			return r, err
-		}
-		if stop {
-			if spec.down {
+			if stop {
 				break
 			}
-			i = firstDownload - 1
 		}
 	}
-	return r, ctx.Err()
+	return s.Result, ctx.Err()
 }
 
 // A constrained step ends only its own direction. Keep its measured values.
@@ -93,7 +116,7 @@ func recordStep(r *report.Result, spec stageSpec, result sample, direction, labe
 	if spec.down {
 		tx, rx, drops = result.Download, result.DownloadReceipts, result.ClientDrops
 	}
-	step := fmt.Sprintf("steps.%s.%d.", direction, spec.rate)
+	step := fmt.Sprintf("%s.%d.", direction, spec.rate)
 	x, limited, err := recordStream(r, step, label, spec, tx, rx, drops)
 	if len(tx.SentNS) == 0 && tx.BufferErrors > 0 && len(rx) == 0 {
 		r.Failure = label + ": sender could not send any packets"

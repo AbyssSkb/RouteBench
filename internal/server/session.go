@@ -161,15 +161,24 @@ func (g *gate) handler(ctx context.Context) http.Handler {
 			json.NewEncoder(w).Encode(state)
 			return
 		}
-		if a.Context.Err() != nil || g.inflight >= 64 {
+		// A quota stop cancels the data sockets. The authenticated client
+		// can still retrieve the recorded cause before settling the session.
+		failure := r.Method == "POST" && r.ProtoMajor == 2 && r.URL.Path == "/bulk/failure"
+		if (!failure && a.Context.Err() != nil) || g.inflight >= 64 {
 			g.mu.Unlock()
 			http.Error(w, "session expired or limited", 429)
 			return
 		}
-		a.lastRequest = time.Now()
+		if !failure {
+			a.lastRequest = time.Now()
+		}
 		g.inflight++
 		g.mu.Unlock()
 		defer func() { g.mu.Lock(); g.inflight--; g.mu.Unlock() }()
+		if failure {
+			a.transfer.ServeFailure(w, r)
+			return
+		}
 		reqCtx, cancel := context.WithCancel(r.Context())
 		defer cancel()
 		stop := context.AfterFunc(a.Context, cancel)

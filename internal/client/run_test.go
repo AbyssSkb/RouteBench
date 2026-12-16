@@ -19,6 +19,7 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/benchmark"
 	"github.com/AbyssSkb/RouteBench/internal/identity"
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
+	"github.com/AbyssSkb/RouteBench/internal/report"
 	"github.com/AbyssSkb/RouteBench/internal/server"
 )
 
@@ -81,7 +82,7 @@ func TestEndToEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err, r.Problems)
 	}
-	if r.PayloadBytes <= 0 || r.Status == "incomplete" || len(r.Phases) != 4 || r.Phases["tcp"].Metrics["failure_pct"] != 0 || r.Phases["https"].Metrics["parallel.load_time_ms"] <= 0 {
+	if r.PayloadBytes <= 0 || r.Status == "incomplete" || len(r.Phases) != 5 || r.Phases["tcp_latency"].Metrics["failure_pct"] != 0 || r.Phases["https"].Metrics["parallel.load_time_ms"] <= 0 {
 		t.Fatal(r.Status, r.PayloadBytes, r.Problems)
 	}
 	var b bytes.Buffer
@@ -95,6 +96,10 @@ func TestEndToEnd(t *testing.T) {
 		Sent int
 	}
 	type rate struct {
+		IdleTCP struct {
+			Attempts int
+			P95      float64 `json:"p95_ms"`
+		} `json:"idle_tcp"`
 		Mean      float64 `json:"mean_mbps"`
 		LoadedUDP probes  `json:"loaded_udp"`
 	}
@@ -108,20 +113,21 @@ func TestEndToEnd(t *testing.T) {
 		PayloadLimit int64     `json:"payload_limit_bytes"`
 		Environment  struct{ Client, Server host }
 		Metrics      struct {
-			Throughput struct {
+			TCPThroughput struct {
 				Download, Upload struct{ Single, Parallel rate }
 				FullDuplex       struct {
 					Download, Upload rate
 					LoadedUDP        probes `json:"loaded_udp"`
 				} `json:"full_duplex"`
-			}
-			TCP map[string]float64
+			} `json:"tcp_throughput"`
+			TCPLatency map[string]float64 `json:"tcp_latency"`
 		}
 		Samples struct {
-			TCP        []json.RawMessage
-			UDP        []json.RawMessage
-			Throughput json.RawMessage
-			HTTPS      json.RawMessage
+			TCPLatency    []json.RawMessage `json:"tcp_latency"`
+			UDPLatency    []json.RawMessage `json:"udp_latency"`
+			UDPThroughput []json.RawMessage `json:"udp_throughput"`
+			TCPThroughput json.RawMessage   `json:"tcp_throughput"`
+			HTTPS         json.RawMessage
 		}
 	}
 	if err := json.Unmarshal(b.Bytes(), &parsed); err != nil {
@@ -135,20 +141,31 @@ func TestEndToEnd(t *testing.T) {
 			t.Fatalf("missing environment data: %+v", h)
 		}
 	}
-	if len(parsed.Samples.TCP) != c.Plan.Handshakes || len(parsed.Samples.UDP) == 0 || len(parsed.Samples.Throughput) == 0 || len(parsed.Samples.HTTPS) == 0 {
+	if len(parsed.Samples.TCPLatency) != c.Plan.Handshakes || len(parsed.Samples.UDPLatency) != 3 || len(parsed.Samples.UDPThroughput) == 0 || len(parsed.Samples.TCPThroughput) == 0 || len(parsed.Samples.HTTPS) == 0 {
 		t.Fatal("missing raw measurements")
 	}
-	if delta, ok := parsed.Metrics.TCP["mean_absolute_delta_ms"]; !ok || delta != r.Phases["tcp"].Metrics["mean_absolute_delta_ms"] {
+	if delta, ok := parsed.Metrics.TCPLatency["mean_absolute_delta_ms"]; !ok || delta != r.Phases["tcp_latency"].Metrics["mean_absolute_delta_ms"] {
 		t.Fatal("missing or rounded TCP latency variation")
 	}
-	m := parsed.Metrics.Throughput
+	m := parsed.Metrics.TCPThroughput
 	for _, stage := range []rate{m.Download.Single, m.Download.Parallel, m.Upload.Single, m.Upload.Parallel} {
-		if stage.Mean <= 0 || stage.LoadedUDP.Sent <= 0 {
+		if stage.Mean <= 0 || stage.LoadedUDP.Sent <= 0 || stage.IdleTCP.Attempts < 20 || stage.IdleTCP.P95 <= 0 {
 			t.Fatalf("missing goodput or load probes: %+v", m)
 		}
 	}
 	if m.FullDuplex.Download.Mean <= 0 || m.FullDuplex.Upload.Mean <= 0 || m.FullDuplex.LoadedUDP.Sent <= 0 {
 		t.Fatalf("incomplete duplex measurement: %+v", m.FullDuplex)
+	}
+	// A valid report must not lose either UDP table when other phases
+	// run between them, even if one direction stopped escalating early.
+	var summary strings.Builder
+	report.Render(&summary, r)
+	t.Log(summary.String())
+	for _, row := range []string{"64 B", "1 Mbps"} {
+		_, values, found := strings.Cut(summary.String(), "\n  "+row)
+		if !found || strings.HasPrefix(strings.TrimSpace(values), "N/A") {
+			t.Fatalf("missing UDP download measurement for %s", row)
+		}
 	}
 	t.Logf("report=%d bytes, payload=%d", b.Len(), r.PayloadBytes)
 }

@@ -18,7 +18,7 @@ func TestUDPFailedStageRetainsBuffers(t *testing.T) {
 	}))
 	defer s.Close()
 	c := &benchmark.Client{Addr: s.Listener.Addr().String(), Base: s.URL, HTTP: s.Client(), Dialer: &net.Dialer{}}
-	r, err := Measure(t.Context(), c)
+	r, err := MeasureLatency(t.Context(), c)
 	if err == nil || len(r.Metrics) != 0 {
 		t.Fatalf("failed setup produced measurements: %v %+v", err, r.Metrics)
 	}

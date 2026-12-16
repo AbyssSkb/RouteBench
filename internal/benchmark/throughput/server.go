@@ -20,6 +20,7 @@ type State struct {
 	stage, slots, arrived, finished int
 	ready                           chan struct{}
 	epoch                           time.Time
+	failures                        [len(stages)][]serverFailure
 }
 
 // A session admits each slot exactly once, in stage order. No replacements
@@ -138,21 +139,32 @@ func Register(mux *http.ServeMux, current func() *State) {
 		defer sess.release()
 		conn, rw, err := http.NewResponseController(w).Hijack()
 		if err != nil {
+			sess.recordFailure(stage, slot, "setup", err)
 			http.Error(w, "upgrade failed", http.StatusInternalServerError)
 			return
 		}
 		defer conn.Close()
 		stop := context.AfterFunc(sess.Context, func() { conn.Close() })
 		defer stop()
+		phase := "setup"
+		defer func() {
+			if err != nil {
+				sess.recordFailure(stage, slot, phase, err)
+			}
+		}()
 		setup, cancel := context.WithTimeout(sess.Context, setupTimeout)
 		defer cancel()
+		if err = setup.Err(); err != nil {
+			return
+		}
 		deadline, _ := setup.Deadline()
-		if conn.SetDeadline(deadline) != nil || setup.Err() != nil {
+		if err = conn.SetDeadline(deadline); err != nil {
 			return
 		}
 		if _, err = io.WriteString(conn, "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "+upgradeProtocol+"\r\n\r\n"); err != nil {
 			return
 		}
+		phase = "barrier"
 		if err = expectFrame(rw.Reader, 'G'); err != nil {
 			return
 		}
@@ -162,8 +174,13 @@ func Register(mux *http.ServeMux, current func() *State) {
 		if err != nil {
 			return
 		}
+		if err = setup.Err(); err != nil {
+			return
+		}
+		cancel()
 		p := sess.Plan
-		if conn.SetDeadline(epoch.Add(p.Warmup+p.Window+drainLimit)) != nil || sess.Context.Err() != nil {
+		end := epoch.Add(p.Warmup + p.Window)
+		if err = conn.SetDeadline(end.Add(drainLimit)); err != nil {
 			return
 		}
 		if _, err = conn.Write([]byte{'A'}); err != nil {
@@ -171,15 +188,20 @@ func Register(mux *http.ServeMux, current func() *State) {
 		}
 		var summary any
 		if slot < spec.down {
-			summary, err = send(conn, rw.Reader, epoch.Add(p.Warmup+p.Window), sess.Take)
+			summary, err = send(conn, rw.Reader, end, sess.Take)
 		} else {
 			summary, err = receive(conn, rw.Reader, epoch, p, sess.Take)
 		}
 		if err != nil {
+			phase = transferPhase(epoch, p)
+			return
+		}
+		phase = "summary"
+		if err = conn.SetWriteDeadline(time.Now().Add(setupTimeout)); err != nil {
 			return
 		}
 		// Publish completion before the client can observe the final summary.
 		sess.finish(n)
-		json.NewEncoder(conn).Encode(summary)
+		err = json.NewEncoder(conn).Encode(summary)
 	})
 }

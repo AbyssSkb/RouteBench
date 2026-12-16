@@ -48,14 +48,14 @@ By default, TLS encrypts the connection but does not verify the server's identit
 The terminal shows the destination IP and port, live progress, and a summary. Diagnostics appear only for warnings or errors. The JSON report keeps the original target and separates `metrics`, `samples`, `environment`, and `diagnostics`. For example, to read single-stream download speed in Mbps:
 
 ```sh
-./routebench run -out - VPS_IP | jq '.metrics.throughput.download.single.mean_mbps'
+./routebench run -out - VPS_IP | jq '.metrics.tcp_throughput.download.single.mean_mbps'
 ```
 
-Progress and the summary go to stderr. Missing metrics are unavailable, not zero. Partial runs keep verified streams but omit incomplete totals. Throughput excludes warm-up and drain; TCP retransmission counters include both.
+Progress and the summary go to stderr. `N/A` means unavailable, not zero. Partial runs keep verified streams but omit incomplete totals.
 
-UDP Throughput shows the received rate and packet loss at each target rate. Upload and download stop independently, so one direction may show `N/A` at higher rates.
-
-Under Load reports UDP RTT P95 for replies received within two seconds. Missing or late replies count as timeouts, not directional packet loss. TCP retransmission and recovery estimates are in the JSON report.
+- **TCP Throughput** excludes warm-up and drain. `Retrans` is the sender's retransmitted byte percentage including both, not packet loss.
+- **Latency Under Load** compares TCP handshake P95 with the 10 seconds immediately before each mode. UDP RTT P95 uses replies within two seconds; missing or late echoes count as timeouts, not directional loss.
+- **UDP Throughput** shows received rates and packet loss. Upload and download stop independently.
 
 See `./routebench help` for options and `./routebench method` for measurement details.
 

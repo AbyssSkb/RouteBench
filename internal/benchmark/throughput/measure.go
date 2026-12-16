@@ -20,15 +20,15 @@ type trial struct {
 	Stage    string        `json:"stage"`
 	Down     []stream      `json:"download,omitempty"`
 	Up       []stream      `json:"upload,omitempty"`
+	Idle     []tcp.Attempt `json:"idle_tcp"`
 	Loaded   []tcp.Attempt `json:"loaded_tcp"`
 	Recovery []tcp.Attempt `json:"recovery"`
 	DrainMS  float64       `json:"drain_ms"`
 	Failure  string        `json:"failure,omitempty"`
 }
 type measurement struct {
-	RetransmissionWindow string        `json:"retransmission_window"`
-	Idle                 []tcp.Attempt `json:"baseline"`
-	Stages               []trial       `json:"stages"`
+	RetransmissionWindow string  `json:"retransmission_window"`
+	Stages               []trial `json:"stages"`
 }
 
 func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(loadPeriod)) (report.Result, error) {
@@ -42,20 +42,26 @@ func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(load
 		RetransmissionWindow: "sender: first write through final payload acknowledgement, including warmup and drain",
 	}
 	r.Raw = raw
-	c.Progress.Begin("[3/4] Idle latency", 0)
-	raw.Idle = probes(ctx, c, time.Now(), min(10*time.Second, p.Window))
-	if err := ctx.Err(); err != nil {
-		return r, err
-	}
-	baseline, ok := latency(&r, "baseline", "Idle baseline", raw.Idle)
 	var duplexComplete bool
 	for i, spec := range stages {
 		raw.Stages = append(raw.Stages, trial{Stage: spec.name, Down: make([]stream, spec.down), Up: make([]stream, spec.up)})
 		run := &raw.Stages[i]
-		c.Progress.Begin("[3/4] "+spec.label, 0)
+		c.Progress.Begin("[4/5] Idle TCP latency · "+spec.label, 0)
+		run.Idle = probes(ctx, c, time.Now(), min(10*time.Second, p.Window))
+		if err := ctx.Err(); err != nil {
+			return r, err
+		}
+		baseline, ok := latency(&r, spec.name+".idle_tcp", run.Idle)
+		if !ok {
+			r.Warnings = append(r.Warnings, spec.label+": fewer than 20 successful idle probes; no P95 comparison or recovery estimate")
+		}
+		c.Progress.Begin("[4/5] TCP throughput · "+spec.label, 0)
 		err := runStage(ctx, c, i, run, onLoad)
 		run.recordRates(&r, spec.label, p.Bin)
 		if err != nil {
+			if ctx.Err() == nil && !errors.Is(err, protocol.ErrSessionRejected) {
+				err = withServerFailure(ctx, c, i, run, err)
+			}
 			run.Failure = err.Error()
 			if ctx.Err() != nil || errors.Is(err, protocol.ErrSessionRejected) {
 				return r, err
@@ -80,9 +86,11 @@ func measureTransfers(ctx context.Context, c *benchmark.Client, onLoad func(load
 			continue
 		}
 		loadedTCP := spec.name + ".loaded_tcp"
-		loaded, available := latency(&r, loadedTCP, spec.label+" under load", run.Loaded)
-		latency(&r, spec.name+".recovery", spec.label+" recovery", run.Recovery)
-		if ok && available {
+		loaded, available := latency(&r, loadedTCP, run.Loaded)
+		latency(&r, spec.name+".recovery", run.Recovery)
+		if !available {
+			r.Warnings = append(r.Warnings, spec.label+": fewer than 20 successful loaded probes; no P95 comparison")
+		} else if ok {
 			r.Metrics[loadedTCP+".p95_delta_ms"] = loaded - baseline
 		}
 		if ok {
@@ -200,7 +208,7 @@ func runStage(parent context.Context, c *benchmark.Client, stage int, run *trial
 		cancel(err)
 	}
 	if ctx.Err() == nil {
-		c.Progress.Begin("[3/4] "+spec.label+" · recovery", 0)
+		c.Progress.Begin("[4/5] TCP recovery · "+spec.label, 0)
 		run.Recovery = probes(ctx, c, quiet, min(5*time.Second, p.Window))
 	}
 	probeGroup.Wait()
@@ -210,7 +218,7 @@ func runStage(parent context.Context, c *benchmark.Client, stage int, run *trial
 // Probe launches are clocked independently: a slow handshake cannot suppress
 // the next observation. Each attempt keeps its full timeout even near the end.
 func probes(ctx context.Context, c *benchmark.Client, start time.Time, span time.Duration) []tcp.Attempt {
-	interval := max(time.Nanosecond, min(500*time.Millisecond, span/10))
+	interval := max(time.Nanosecond, min(250*time.Millisecond, span/20))
 	count := int(span / interval)
 	a := make([]tcp.Attempt, count)
 	var group sync.WaitGroup
@@ -242,18 +250,16 @@ func probes(ctx context.Context, c *benchmark.Client, start time.Time, span time
 	return a
 }
 
-func latency(r *report.Result, name, label string, a []tcp.Attempt) (float64, bool) {
+func latency(r *report.Result, name string, a []tcp.Attempt) (float64, bool) {
 	stats := tcp.Stats(a).Metrics
-	for _, key := range []string{"attempts", "failure_pct", "p50_ms", "p95_ms"} {
+	for _, key := range []string{"attempts", "successes", "failure_pct", "p50_ms", "p95_ms"} {
 		if x, ok := stats[key]; ok {
 			r.Metrics[name+"."+key] = x
 		}
 	}
-	p95, ok := stats["p95_ms"]
-	if !ok {
-		r.Warnings = append(r.Warnings, label+": no successful TCP probes")
-	}
-	return p95, ok
+	// With fewer than 20 successes nearest-rank P95 is just the maximum.
+	// Keep descriptive statistics but don't use it as a comparison threshold.
+	return stats["p95_ms"], stats["successes"] >= 20
 }
 
 // The next two successful probes confirm recovery; they do not delay its estimate.

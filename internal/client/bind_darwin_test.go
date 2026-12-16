@@ -32,7 +32,7 @@ func TestPinnedRoute(t *testing.T) {
 	if name, _ := platform.Outbound("127.0.0.1", c.Dialer); name != "lo0" {
 		t.Fatal("wrong route", name)
 	}
-	if r, err := udp.Measure(t.Context(), c); err != nil || len(r.Metrics) == 0 {
+	if r, err := udp.MeasureLatency(t.Context(), c); err != nil || len(r.Metrics) == 0 {
 		t.Fatal("UDP on pinned route", err)
 	}
 	var end protocol.FinalState

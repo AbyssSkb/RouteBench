@@ -47,6 +47,7 @@ func Stats(a []Attempt) report.Result {
 		squares += t * t
 		values = append(values, t)
 	}
+	m["successes"] = float64(len(values))
 	m["failure_pct"] = 100 * float64(failed) / float64(len(a))
 	m["max_consecutive_failures"] = float64(longest)
 	if failed == 0 {
@@ -81,7 +82,7 @@ func Stats(a []Attempt) report.Result {
 }
 
 func Measure(ctx context.Context, c *benchmark.Client) (report.Result, error) {
-	c.Progress.Begin("[1/4] TCP handshakes", c.Plan.Handshakes)
+	c.Progress.Begin("[1/5] TCP latency · handshakes", c.Plan.Handshakes)
 	a := make([]Attempt, c.Plan.Handshakes)
 	var group sync.WaitGroup
 	start := time.Now()

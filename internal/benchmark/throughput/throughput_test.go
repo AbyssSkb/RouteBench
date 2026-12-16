@@ -74,6 +74,23 @@ func TestBulkGoodputCombinesSimultaneousBins(t *testing.T) {
 	}
 }
 
+func TestLatencyRequiresEnoughSuccessfulProbesForComparison(t *testing.T) {
+	a := make([]tcp.Attempt, 21)
+	for i := range a {
+		a[i].ElapsedMS = float64(i + 1)
+	}
+	a[20].Failure = "timeout"
+	r := report.NewResult()
+	if threshold, ok := latency(&r, "download.single.idle_tcp", a); !ok || threshold != 19 {
+		t.Fatalf("unexpected nearest-rank threshold %v, %v", threshold, ok)
+	}
+	a[19].Failure = "timeout"
+	const stage = "upload.single.idle_tcp"
+	if _, ok := latency(&r, stage, a); ok || r.Metrics[stage+".p95_ms"] != 19 || r.Metrics[stage+".successes"] != 19 {
+		t.Fatalf("sparse P95 must be descriptive only: %v", r.Metrics)
+	}
+}
+
 func TestBulkRecoveryRequiresConsecutiveSuccesses(t *testing.T) {
 	probes := []tcp.Attempt{{ElapsedMS: 5}, {OffsetMS: 500, ElapsedMS: 5}, {OffsetMS: 1000, Failure: "timeout"}, {OffsetMS: 1500, ElapsedMS: 4}, {OffsetMS: 2000, ElapsedMS: 4}, {OffsetMS: 2500, ElapsedMS: 5}}
 	if _, ok := recoveryTime(probes[:5], 5); ok {

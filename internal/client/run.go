@@ -105,7 +105,13 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 	phases := []struct {
 		name    string
 		measure func(context.Context, *benchmark.Client) (report.Result, error)
-	}{{"tcp", tcp.Measure}, {"udp", udp.Measure}, {"throughput", throughput.Measure}, {"https", https.Measure}}
+	}{
+		{report.TCPLatency, tcp.Measure},
+		{report.UDPLatency, udp.MeasureLatency},
+		{report.HTTPS, https.Measure},
+		{report.TCPThroughput, throughput.Measure},
+		{report.UDPThroughput, udp.MeasureThroughput},
+	}
 	usable := false
 	for _, phase := range phases {
 		if ctx.Err() != nil {
@@ -124,7 +130,7 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 			return r, errors.Join(context.Cause(ctx), e)
 		}
 		usable = usable || len(sample.Metrics) > 0
-		if e != nil && phase.name != "https" {
+		if e != nil && phase.name != report.UDPThroughput {
 			// Never continue through an expired session just because the
 			// failed data socket could not convey an HTTP status.
 			check, stop := context.WithTimeout(ctx, 5*time.Second)

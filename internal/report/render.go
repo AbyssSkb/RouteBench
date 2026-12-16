@@ -11,6 +11,13 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
 )
 
+const (
+	tcpLatencyTitle    = "TCP Latency"
+	udpLatencyTitle    = "UDP Latency"
+	tcpThroughputTitle = "TCP Throughput"
+	udpThroughputTitle = "UDP Throughput"
+)
+
 type readings map[string]float64
 
 func (m readings) format(key, unit string) string {
@@ -30,21 +37,16 @@ func Render(w io.Writer, r Report) {
 	if r.Status == "partial" || r.Status == "incomplete" {
 		fmt.Fprintf(t, "Status: %s\n", r.Status)
 	}
-	if m := readings(r.Phases["tcp"].Metrics); len(m) > 0 {
-		fmt.Fprintln(t, "\nTCP Handshake")
-		fmt.Fprintf(t, "  Median\t%s\n  P95\t%s\n  Mean absolute variation\t%s\n  Failure rate\t%s\n",
+	if m := readings(r.Phases[TCPLatency].Metrics); len(m) > 0 {
+		fmt.Fprintln(t, "\n"+tcpLatencyTitle)
+		fmt.Fprintf(t, "  Median handshake\t%s\n  P95 handshake\t%s\n  Mean absolute variation\t%s\n  Connection failure rate\t%s\n",
 			m.ms("p50"), m.ms("p95"), m.ms("mean_absolute_delta"), m.pct("failure"))
 	}
-	if m := r.Phases["udp"].Metrics; len(m) > 0 {
-		fmt.Fprintln(t, "\nUDP")
-		renderUDP(t, m)
+	if m := r.Phases[UDPLatency].Metrics; len(m) > 0 {
+		fmt.Fprintln(t, "\n"+udpLatencyTitle)
+		renderUDPLatency(t, m)
 	}
-	if m := r.Phases["throughput"].Metrics; len(m) > 0 {
-		fmt.Fprintln(t, "\nThroughput")
-		renderRates(t, m)
-		renderLoad(t, m)
-	}
-	if m := readings(r.Phases["https"].Metrics); len(m) > 0 {
+	if m := readings(r.Phases[HTTPS].Metrics); len(m) > 0 {
 		fmt.Fprintln(t, "\nHTTPS")
 		fmt.Fprintf(t, "  Median cold TTFB\t%s\n  P95 cold TTFB\t%s\n  Cold failure rate\t%s\n",
 			m.ms("cold.ttfb.p50"), m.ms("cold.ttfb.p95"), m.pct("cold.failure"))
@@ -53,28 +55,39 @@ func Render(w io.Writer, r Report) {
 			fmt.Fprintf(t, "  Parallel failure rate\t%s\n", m.pct("parallel.failure"))
 		}
 	}
+	if m := r.Phases[TCPThroughput].Metrics; len(m) > 0 {
+		fmt.Fprintln(t, "\n"+tcpThroughputTitle)
+		renderRates(t, m)
+		renderLoad(t, m)
+	}
+	if m := r.Phases[UDPThroughput].Metrics; len(m) > 0 {
+		renderUDPThroughput(t, m)
+	}
 	t.Flush()
 	renderDiagnostics(w, r)
 }
 
-func renderUDP(w io.Writer, m readings) {
+func renderUDPLatency(w io.Writer, m readings) {
 	fmt.Fprintln(w, "  Payload\tDownload loss\tUpload loss\tMedian RTT\tP95 RTT")
 	for _, size := range []string{"64", "512", "1200"} {
-		prefix := "baseline." + size + "."
+		prefix := size + "."
 		fmt.Fprintf(w, "  %s B\t%s\t%s\t%s\t%s\n", size, m.pct(prefix+"download.loss"), m.pct(prefix+"upload.loss"),
 			m.ms(prefix+"rtt_p50"), m.ms(prefix+"rtt_p95"))
 	}
+}
+
+func renderUDPThroughput(w io.Writer, m readings) {
 	header := false
 	for _, rate := range protocol.UDPStepMbps {
-		down := fmt.Sprintf("steps.download.%d.", rate)
-		up := fmt.Sprintf("steps.upload.%d.", rate)
+		down := fmt.Sprintf("download.%d.", rate)
+		up := fmt.Sprintf("upload.%d.", rate)
 		_, download := m[down+"sent"]
 		_, upload := m[up+"sent"]
 		if !download && !upload {
 			continue
 		}
 		if !header {
-			fmt.Fprintln(w, "\nUDP Throughput\n  Target\tDownload\tLoss\tUpload\tLoss")
+			fmt.Fprintln(w, "\n"+udpThroughputTitle+"\n  Target\tDownload\tLoss\tUpload\tLoss")
 			header = true
 		}
 		fmt.Fprintf(w, "  %d Mbps\t%s\t%s\t%s\t%s\n", rate,
@@ -83,10 +96,15 @@ func renderUDP(w io.Writer, m readings) {
 }
 
 func renderRates(w io.Writer, m readings) {
-	fmt.Fprintln(w, "  Mode\tDownload\tUpload")
-	fmt.Fprintf(w, "  Single stream\t%s\t%s\n", m.mbps("download.single.mean"), m.mbps("upload.single.mean"))
-	fmt.Fprintf(w, "  4 streams\t%s\t%s\n", m.mbps("download.parallel.mean"), m.mbps("upload.parallel.mean"))
-	fmt.Fprintf(w, "  Full duplex\t%s\t%s\n", m.mbps("full_duplex.download.mean"), m.mbps("full_duplex.upload.mean"))
+	fmt.Fprintln(w, "  Mode\tDownload\tRetrans\tUpload\tRetrans")
+	row := func(mode, down, up string) {
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\n", mode,
+			m.mbps(down+".mean"), m.pct(down+".tcp_retransmitted_bytes"),
+			m.mbps(up+".mean"), m.pct(up+".tcp_retransmitted_bytes"))
+	}
+	row("Single stream", "download.single", "upload.single")
+	row("4 streams", "download.parallel", "upload.parallel")
+	row("Full duplex", "full_duplex.download", "full_duplex.upload")
 
 	// A partial parallel run has individual rates, never a four-stream total.
 	for _, direction := range []string{"download", "upload"} {
@@ -116,7 +134,7 @@ func renderLoad(w io.Writer, m readings) {
 			return
 		}
 		if !header {
-			fmt.Fprintf(w, "\nUnder Load\n  Mode\tTCP P95 change\tUDP RTT P95\tUDP timeout (%s)\n", protocol.UDPEchoTimeout)
+			fmt.Fprintf(w, "\nLatency Under Load\n  Mode\tTCP handshake P95 change\tUDP RTT P95\tUDP timeout (%s)\n", protocol.UDPEchoTimeout)
 			header = true
 		}
 		delta := "N/A"
@@ -138,7 +156,7 @@ func renderDiagnostics(w io.Writer, r Report) {
 	const limit = 5
 	seen := make(map[string]bool)
 	show := func(label, message string) {
-		if label == "UDP: " {
+		if strings.HasPrefix(label, "UDP ") {
 			message = strings.TrimPrefix(message, "UDP ")
 		}
 		if r.Target != "" {
@@ -171,7 +189,13 @@ func renderDiagnostics(w io.Writer, r Report) {
 		}
 		fmt.Fprintf(w, "  ! %s%s\n", label, text)
 	}
-	phases := []struct{ key, label string }{{"tcp", "TCP: "}, {"udp", "UDP: "}, {"throughput", "Throughput: "}, {"https", "HTTPS: "}}
+	phases := []struct{ key, label string }{
+		{TCPLatency, tcpLatencyTitle + ": "},
+		{UDPLatency, udpLatencyTitle + ": "},
+		{HTTPS, "HTTPS: "},
+		{TCPThroughput, tcpThroughputTitle + ": "},
+		{UDPThroughput, udpThroughputTitle + ": "},
+	}
 	for _, phase := range phases {
 		for line := range strings.SplitSeq(r.Phases[phase.key].Failure, "\n") {
 			show(phase.label, line)

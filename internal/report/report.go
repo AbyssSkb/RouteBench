@@ -10,6 +10,15 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
 )
 
+// Phase keys are shared by metrics, samples and diagnostics.
+const (
+	TCPLatency    = "tcp_latency"
+	UDPLatency    = "udp_latency"
+	UDPThroughput = "udp_throughput"
+	TCPThroughput = "tcp_throughput"
+	HTTPS         = "https"
+)
+
 type Report struct {
 	Protocol, ClientVersion, ServerVersion string
 	Target, Endpoint, SourceID             string

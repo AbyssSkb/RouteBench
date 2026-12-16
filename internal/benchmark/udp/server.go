@@ -19,9 +19,10 @@ import (
 
 type State struct {
 	*protocol.Session
-	mu    sync.Mutex
-	next  int
-	trial *trial
+	mu       sync.Mutex
+	next     int
+	trial    *trial
+	stopping bool
 }
 
 type server struct {
@@ -95,7 +96,7 @@ func (a *State) receive(b []byte, peer netip.AddrPort, now time.Time, drops bool
 		return false
 	}
 	if t.load {
-		// Do not let a verified peer spend five minutes of probes in a burst.
+		// Only admit sequence numbers due by now, allowing two ticks of jitter.
 		if event.Seq > int(now.Sub(t.start)/loadTick)+2 || t.echoed[event.Seq] {
 			return false
 		}
@@ -141,7 +142,7 @@ func (s *server) open(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	index, err := strconv.Atoi(r.URL.Query().Get("stage"))
-	if err != nil || index < 0 || index > stageCount {
+	if err != nil || index < 0 || index >= stageCount {
 		http.Error(w, "bad UDP stage", 400)
 		return
 	}
@@ -150,18 +151,22 @@ func (s *server) open(w http.ResponseWriter, r *http.Request) {
 	// A congested upload may skip its remaining steps, never repeat them.
 	skipSteps := index == firstDownload && u.next > firstUpload && u.next < firstDownload
 	nextStage := u.trial == nil && (index == u.next || skipSteps)
-	// Opening the independent load probe abandons all remaining measurements,
-	// including an incomplete first stage. Reserve it before releasing the lock
-	// so no concurrent open can replay a stage or replace this probe.
-	load := index == stageCount && u.next <= stageCount
-	if !nextStage && !load {
+	// Either phase boundary permanently retires all earlier stages, even
+	// when a baseline or the load probe failed before opening its socket.
+	startPhase := (index == loadStage || index == firstUpload) && index >= u.next
+	if u.stopping || (!nextStage && !startPhase) {
 		u.mu.Unlock()
 		http.Error(w, "out-of-order UDP stage", 409)
 		return
 	}
+	old := u.trial
+	t := &trial{spec: stageAt(a.Plan, index), load: index == loadStage}
 	u.next = index + 1
-	if old := u.trial; old != nil && old.cancel != nil {
-		u.trial = nil
+	u.trial = t
+	if old != nil && old.cancel != nil {
+		// Reserve the new slot but admit no traffic until the previous
+		// sender has restored the shared socket deadline.
+		u.stopping = true
 		old.cancel()
 		// Interrupt a blocked socket write as well as the pacing timer.
 		_ = s.udp.SetWriteDeadline(time.Now())
@@ -175,16 +180,15 @@ func (s *server) open(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		u.mu.Lock()
+		if u.trial != t {
+			u.mu.Unlock()
+			http.Error(w, "superseded UDP stage", http.StatusConflict)
+			return
+		}
 	}
-	t := &trial{expires: time.Now().Add(5 * time.Second), load: load}
-	if t.load {
-		t.spec = stageSpec{size: 64, n: loadCount, duration: loadCount * loadTick, up: true}
-	} else {
-		t.spec = stageAt(a.Plan, index)
-	}
+	t.expires = time.Now().Add(5 * time.Second)
 	rand.Read(t.id[:])
 	rand.Read(t.challenge[:])
-	u.trial = t
 	u.mu.Unlock()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	_, _ = w.Write(t.id[:])
@@ -274,6 +278,7 @@ func (s *server) sendDown(parent context.Context, a *State, t *trial) (transmiss
 	a.mu.Lock()
 	_ = s.udp.SetWriteDeadline(time.Time{})
 	t.cancel = nil
+	a.stopping = false
 	close(t.done)
 	a.mu.Unlock()
 	return sent, err

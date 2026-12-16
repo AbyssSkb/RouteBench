@@ -15,7 +15,8 @@ import (
 var payloadSizes = [...]int{64, 512, 1200}
 
 const (
-	firstUpload       = len(payloadSizes)
+	loadStage         = len(payloadSizes)
+	firstUpload       = loadStage + 1
 	firstDownload     = firstUpload + len(protocol.UDPStepMbps)
 	stageCount        = firstDownload + len(protocol.UDPStepMbps)
 	payloadSize       = 1200
@@ -36,8 +37,11 @@ type stageSpec struct {
 }
 
 func stageAt(p protocol.Plan, index int) stageSpec {
-	if index < firstUpload {
+	if index < loadStage {
 		return stageSpec{payloadSizes[index], 0, p.UDPPackets, p.UDPTick * time.Duration(p.UDPPackets), true, true}
+	}
+	if index == loadStage {
+		return stageSpec{size: 64, n: loadCount, duration: protocol.SessionTTL, up: true}
 	}
 	rate := protocol.UDPStepMbps[(index-firstUpload)%len(protocol.UDPStepMbps)]
 	const bits = payloadSize * 8
