@@ -92,6 +92,21 @@ func TestEndToEnd(t *testing.T) {
 	if bytes.Contains(b.Bytes(), []byte(c.Token)) {
 		t.Fatal("session secret in report")
 	}
+	var traces struct {
+		Diagnostics struct {
+			Stages []report.UDPStage `json:"udp_stages"`
+		}
+	}
+	if err := json.Unmarshal(b.Bytes(), &traces); err != nil {
+		t.Fatal(err)
+	}
+	stages := traces.Diagnostics.Stages
+	if len(stages) < 3 || stages[0].Server == nil || stages[0].Server.Replies == 0 || len(stages[0].Attempts) == 0 {
+		t.Fatal("missing verification evidence", stages)
+	}
+	if !stages[1].Reused || len(stages[1].Attempts) != 0 || stages[1].Status != "measured" {
+		t.Fatal("unexpected revalidation or missing measurement", stages[1])
+	}
 	type probes struct {
 		Sent int
 	}

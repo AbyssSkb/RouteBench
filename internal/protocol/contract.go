@@ -10,9 +10,9 @@ import (
 	"github.com/AbyssSkb/RouteBench/internal/platform"
 )
 
-const Version = "0.7.1"
+const Version = "0.8.0"
 const DefaultPort = "8443"
-const Name = "routebench/3"
+const Name = "routebench/4"
 const UDPEchoTimeout = 2 * time.Second
 
 // UDPStepMbps sets the target rates in wire order for each direction.
@@ -40,10 +40,22 @@ type Envelope struct {
 	Limit                          int64
 	Environment                    platform.Environment
 }
+
+// No endpoint, token or proof is included in the handshake transcript.
+type UDPServerTrace struct {
+	Received     int     `json:"received"`
+	Replies      int     `json:"replies_sent"`
+	WriteErrors  int     `json:"reply_errors,omitempty"`
+	Expired      bool    `json:"expired,omitempty"`
+	PeerMismatch bool    `json:"peer_mismatch,omitempty"`
+	SocketDrops  *uint32 `json:"observed_socket_drops,omitempty"`
+}
+
 type FinalState struct {
 	Used        int64
 	Environment platform.Environment
 	Limited     bool
+	UDP         map[int]UDPServerTrace
 }
 
 var ErrSessionRejected = errors.New("session rejected")

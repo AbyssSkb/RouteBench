@@ -158,6 +158,7 @@ func (g *gate) handler(ctx context.Context) http.Handler {
 				http.Error(w, err.Error(), http.StatusInternalServerError)
 				return
 			}
+			state.UDP = a.udp.Traces()
 			json.NewEncoder(w).Encode(state)
 			return
 		}

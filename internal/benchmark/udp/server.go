@@ -23,6 +23,32 @@ type State struct {
 	next     int
 	trial    *trial
 	stopping bool
+	traces   [stageCount]protocol.UDPServerTrace
+	opened   [stageCount]bool
+	// Only a completed trial can authorize its immediate successor. Reuse
+	// never renews the lease or changes the verified address.
+	peer          netip.AddrPort
+	proof         string
+	verifiedUntil time.Time
+	lastDrops     uint32
+	dropsEnabled  bool
+}
+
+func (a *State) Traces() map[int]protocol.UDPServerTrace {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make(map[int]protocol.UDPServerTrace)
+	for i, opened := range a.opened {
+		if opened {
+			trace := a.traces[i]
+			if trace.SocketDrops != nil {
+				count := *trace.SocketDrops
+				trace.SocketDrops = &count
+			}
+			out[i] = trace
+		}
+	}
+	return out
 }
 
 type server struct {
@@ -59,7 +85,18 @@ func Register(ctx context.Context, mux *http.ServeMux, conn *net.UDPConn, curren
 			if reply := a.receive(b[:n], peer, now, drops, platform.UDPDropCount(oob[:m])); reply {
 				// The only responses are a bounded, equal-size challenge and one
 				// echo per selected validated sequence number, both to that exact peer.
-				_, _ = s.udp.WriteToUDPAddrPort(b[:n], peer)
+				_, err := s.udp.WriteToUDPAddrPort(b[:n], peer)
+				if n == helloSize {
+					a.mu.Lock()
+					if t := a.trial; t != nil && t.id == [16]byte(b[:16]) {
+						if err != nil {
+							a.traces[t.index].WriteErrors++
+						} else {
+							a.traces[t.index].Replies++
+						}
+					}
+					a.mu.Unlock()
+				}
 			}
 		}
 	}()
@@ -70,27 +107,40 @@ func (a *State) receive(b []byte, peer netip.AddrPort, now time.Time, drops bool
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	t := u.trial
-	if t == nil || t.id != [16]byte(b[:16]) || now.After(t.expires) {
+	if t == nil || t.id != [16]byte(b[:16]) {
 		return false
 	}
-	if n := len(b); n == helloSize {
-		if !t.start.IsZero() || t.attempts >= challengeAttempts || peer.Addr().String() != a.IP || [16]byte(b[16:]) != [16]byte{} {
+	a.lastDrops, a.dropsEnabled = count, drops
+	if len(b) == helloSize {
+		trace := &a.traces[t.index]
+		trace.Received++
+		if now.After(t.expires) {
+			trace.Expired = true
+			return false
+		}
+		if peer.Addr().String() != a.IP || t.peer.IsValid() && peer != t.peer {
+			trace.PeerMismatch = true
+			return false
+		}
+		if t.reused || !t.start.IsZero() || t.attempts >= challengeAttempts || [16]byte(b[16:]) != [16]byte{} {
 			return false
 		}
 		if t.attempts == 0 {
 			t.peer = peer
 			t.data.Drops.init(drops, count)
 		}
-		if peer != t.peer || !a.Take(2*helloSize) {
+		if !a.Take(2 * helloSize) {
 			return false
 		}
 		t.attempts++
 		copy(b[16:], t.challenge[:])
 		return true
 	}
-	if t.start.IsZero() || now.Before(t.start) || peer != t.peer || !t.spec.up || len(b) != t.spec.size || b[16] != uploadPacket {
+	if t.start.IsZero() || now.Before(t.start) || now.After(t.expires) || peer != t.peer || !t.spec.up || len(b) != t.spec.size || b[16] != uploadPacket {
 		return false
 	}
+	t.data.Drops.sample(count)
+	a.traces[t.index].SocketDrops = t.data.Drops.Observed
 	event := decode(b, now.Sub(t.start))
 	if event.Seq >= t.spec.n {
 		return false
@@ -115,7 +165,6 @@ func (a *State) receive(b []byte, peer netip.AddrPort, now time.Time, drops bool
 		return false
 	}
 	t.data.UploadReceipts = append(t.data.UploadReceipts, event)
-	t.data.Drops.sample(count)
 	if t.echoed == nil || event.Seq%echoEvery != 0 || t.echoed[event.Seq] || !a.Take(int64(len(b))) {
 		return false
 	}
@@ -154,13 +203,25 @@ func (s *server) open(w http.ResponseWriter, r *http.Request) {
 	// Either phase boundary permanently retires all earlier stages, even
 	// when a baseline or the load probe failed before opening its socket.
 	startPhase := (index == loadStage || index == firstUpload) && index >= u.next
-	if u.stopping || (!nextStage && !startPhase) {
+	// An explicit recovery retires a failed slot even if its open request
+	// never reached us. It can only advance, never retry a payload.
+	resume := r.URL.Query().Get("resume") == "1" && index >= u.next &&
+		(index < loadStage || index <= u.next+1 || index == firstDownload || index == firstUpload+1 && u.next <= firstUpload)
+	if u.stopping || (!nextStage && !startPhase && !resume) {
 		u.mu.Unlock()
 		http.Error(w, "out-of-order UDP stage", 409)
 		return
 	}
 	old := u.trial
-	t := &trial{spec: stageAt(a.Plan, index), load: index == loadStage}
+	t := &trial{index: index, spec: stageAt(a.Plan, index), load: index == loadStage}
+	if nextStage && index == u.next && !resume && index != firstDownload && index != firstUpload && !t.load &&
+		u.proof != "" && r.Header.Get("X-UDP-Proof") == u.proof && time.Until(u.verifiedUntil) >= 5*time.Second {
+		t.reused = true
+		t.peer = u.peer
+		t.data.Drops.init(u.dropsEnabled, u.lastDrops)
+	}
+	u.proof = ""
+	u.opened[index] = true
 	u.next = index + 1
 	u.trial = t
 	if old != nil && old.cancel != nil {
@@ -192,6 +253,9 @@ func (s *server) open(w http.ResponseWriter, r *http.Request) {
 	u.mu.Unlock()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	_, _ = w.Write(t.id[:])
+	if t.reused {
+		_, _ = w.Write(t.challenge[:])
+	}
 }
 
 func (s *server) run(w http.ResponseWriter, r *http.Request) {
@@ -202,16 +266,17 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 	u := a
 	u.mu.Lock()
 	t := u.trial
-	if t == nil || !t.start.IsZero() || t.attempts == 0 || r.Header.Get("X-UDP-Proof") != hex.EncodeToString(t.challenge[:]) {
+	if t == nil || u.stopping || t.expires.IsZero() || !t.start.IsZero() || (!t.reused && t.attempts == 0) || r.Header.Get("X-UDP-Proof") != hex.EncodeToString(t.challenge[:]) {
 		u.mu.Unlock()
 		http.Error(w, "invalid UDP proof", 403)
 		return
 	}
-	if time.Now().After(t.expires) {
+	if time.Now().After(t.expires) || t.reused && !time.Now().Before(u.verifiedUntil) {
+		u.traces[t.index].Expired = true
 		// A late challenge response is a stage failure, not a revoked session.
 		u.trial = nil
 		u.mu.Unlock()
-		http.Error(w, "expired UDP challenge", http.StatusConflict)
+		http.Error(w, "UDP address verification expired", http.StatusConflict)
 		return
 	}
 	spec := t.spec
@@ -222,6 +287,9 @@ func (s *server) run(w http.ResponseWriter, r *http.Request) {
 		t.data.UploadReceipts = make([]packetEvent, 0, spec.n)
 	}
 	t.start = time.Now()
+	if !t.reused {
+		u.verifiedUntil = t.start.Add(15 * time.Second)
+	}
 	t.expires = t.start.Add(spec.duration + 15*time.Second)
 	u.mu.Unlock()
 	// Headers start the independent client sender; the response body is a
@@ -298,6 +366,9 @@ func (s *server) result(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	u.trial = nil
+	if !t.overflow {
+		u.peer, u.proof = t.peer, r.Header.Get("X-UDP-Proof")
+	}
 	u.mu.Unlock()
 	if t.overflow {
 		http.Error(w, "excess UDP duplicates", 409)

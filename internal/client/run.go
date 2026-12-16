@@ -48,6 +48,7 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 		return r, errors.New("invalid session token")
 	}
 	c.Token = env.Token
+	c.UDPStages = nil
 	r.ServerVersion = env.Version
 	r.LimitBytes = env.Limit
 	r.Server = env.Environment
@@ -57,6 +58,7 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 	partial, warned := false, false
 	defer func() {
 		p.Begin("Closing session", 0)
+		r.UDPStages = c.UDPStages
 		end, cancelEnd := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancelEnd()
 		var final protocol.FinalState
@@ -64,6 +66,11 @@ func Run(parent context.Context, c *benchmark.Client, log io.Writer) (r report.R
 			err = errors.Join(err, e)
 		} else {
 			r.PayloadBytes = final.Used
+			for _, stage := range r.UDPStages {
+				if trace, ok := final.UDP[stage.Index]; ok {
+					stage.Server = &trace
+				}
+			}
 			r.Server = final.Environment
 			if final.Limited || final.Used > r.LimitBytes {
 				err = errors.Join(err, errors.New("payload budget exhausted"))

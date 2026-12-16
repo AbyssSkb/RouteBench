@@ -33,7 +33,7 @@ func TestUDPFailedStageRetainsBuffers(t *testing.T) {
 		Upload        json.RawMessage `json:"upload"`
 		Download      json.RawMessage `json:"download"`
 	}
-	if err := json.Unmarshal(data, &stages); err != nil || len(stages) != 1 {
+	if err := json.Unmarshal(data, &stages); err != nil || len(stages) != len(payloadSizes) {
 		t.Fatalf("failed stage missing: %v %s", err, data)
 	}
 	stage := stages[0]

@@ -96,6 +96,18 @@ func TestRenderPartialStreamsAndDiagnostics(t *testing.T) {
 	}
 }
 
+func TestRenderUDPInterruptedSteps(t *testing.T) {
+	r := report.Report{Status: "partial", Phases: map[string]report.Result{
+		report.UDPLatency:    {Failure: "512 B: UDP address verification failed"},
+		report.UDPThroughput: {Failure: "download 5 Mbps: verification failed"},
+	}, UDPStages: []*report.UDPStage{
+		{Name: "512 B", Status: "failed"},
+		{Name: "download 5 Mbps", Status: "failed"},
+		{Name: "upload 5 Mbps", Status: "skipped"},
+	}}
+	render(t, r, "512 B Failed", "5 Mbps Failed N/A Skipped N/A", "UDP Latency: 512 B: UDP address verification failed")
+}
+
 func TestRenderIncomplete(t *testing.T) {
 	r := report.Report{Target: "example.org", Status: "incomplete", Problems: []string{
 		"session rejected\npeer message\x1b[31m", "one", "two", "three", "four", "five", "six",

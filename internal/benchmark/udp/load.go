@@ -20,7 +20,10 @@ const (
 
 // Emitting callbacks in send order makes a loss indistinguishable from a
 // slow reply until its deadline. The timestamp always denotes the send.
-func LoadEcho(ctx context.Context, c *benchmark.Client, record func(time.Time, time.Duration)) error {
+func LoadEcho(ctx context.Context, c *benchmark.Client, record func(time.Time, time.Duration)) (err error) {
+	trace := newTrace(c, loadStage)
+	trace.FailureAt = "setup"
+	defer func() { finishTrace(trace, err) }()
 	addr, err := net.ResolveUDPAddr("udp4", c.Addr)
 	if err != nil {
 		return err
@@ -32,14 +35,16 @@ func LoadEcho(ctx context.Context, c *benchmark.Client, record func(time.Time, t
 	defer conn.Close()
 	var id [16]byte
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
-	proof, err := bind(ctx, c, loadStage, conn, &id, nil)
+	ch := channel{conn: conn}
+	proof, err := ch.bind(ctx, c, trace, &id, nil)
 	origin := time.Now()
 	if err == nil {
+		trace.FailureAt = "transfer"
 		err = exchange(ctx, c, conn, stageSpec{}, id, proof, origin, nil)
 	}
 	stop()
 	if ctx.Err() != nil {
-		return nil
+		return ctx.Err()
 	}
 	if err != nil {
 		return err

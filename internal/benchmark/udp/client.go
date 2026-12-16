@@ -9,12 +9,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"time"
 
 	"github.com/AbyssSkb/RouteBench/internal/benchmark"
 	"github.com/AbyssSkb/RouteBench/internal/platform"
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
+	"github.com/AbyssSkb/RouteBench/internal/report"
 )
 
 func request(ctx context.Context, c *benchmark.Client, path, proof string) (io.ReadCloser, error) {
@@ -36,33 +38,41 @@ func request(ctx context.Context, c *benchmark.Client, path, proof string) (io.R
 	return resp.Body, nil
 }
 
-func challenge(conn *net.UDPConn, id [16]byte) (string, uint32, error) {
+func challenge(conn *net.UDPConn, id [16]byte, trace *report.UDPStage) (string, uint32, error) {
 	var hello [helloSize]byte
 	copy(hello[:], id[:])
-	var b [helloSize + 1]byte
+	var b [payloadSize + 1]byte
 	var oob [64]byte
 	for range challengeAttempts {
 		if err := conn.SetDeadline(time.Now().Add(time.Second)); err != nil {
 			return "", 0, err
 		}
 		if _, err := conn.Write(hello[:]); err != nil {
+			trace.Attempts = append(trace.Attempts, "write_error")
 			return "", 0, err
 		}
-		n, m, _, _, err := conn.ReadMsgUDPAddrPort(b[:], oob[:])
-		if err != nil {
-			if e, ok := err.(net.Error); ok && e.Timeout() {
-				continue
+		// Delayed packets from the previous stage must not consume a retry.
+		for {
+			n, m, _, _, err := conn.ReadMsgUDPAddrPort(b[:], oob[:])
+			if err != nil {
+				if errors.Is(err, os.ErrDeadlineExceeded) {
+					trace.Attempts = append(trace.Attempts, "timeout")
+					break
+				}
+				trace.Attempts = append(trace.Attempts, "read_error")
+				return "", 0, err
 			}
-			return "", 0, err
-		}
-		if n == helloSize && [16]byte(b[:16]) == id && [16]byte(b[16:32]) != [16]byte{} {
-			return hex.EncodeToString(b[16:32]), platform.UDPDropCount(oob[:m]), nil
+			if n == helloSize && [16]byte(b[:16]) == id && [16]byte(b[16:32]) != [16]byte{} {
+				trace.Attempts = append(trace.Attempts, "verified")
+				return hex.EncodeToString(b[16:32]), platform.UDPDropCount(oob[:m]), nil
+			}
 		}
 	}
-	return "", 0, fmt.Errorf("no UDP challenge response after %d attempts", challengeAttempts)
+	return "", 0, fmt.Errorf("UDP address verification: no valid reply after %d attempts", challengeAttempts)
 }
 
 type sample struct {
+	Direction      string         `json:"direction"`
 	PayloadBytes   int            `json:"payload_bytes"`
 	TargetMbps     int            `json:"target_mbps"`
 	PlannedPackets int            `json:"planned_packets"`
@@ -118,39 +128,77 @@ func (result *sample) receive(conn *net.UDPConn, spec stageSpec, id [16]byte, or
 	}
 }
 
-func bind(ctx context.Context, c *benchmark.Client, index int, conn *net.UDPConn, id *[16]byte, drops *socketDrops) (string, error) {
+// A channel belongs to one sequential series, never to another run.
+type channel struct {
+	conn     *net.UDPConn
+	proof    string
+	baseline uint32
+	resume   bool
+}
+
+func (ch *channel) close() {
+	if ch.conn != nil {
+		ch.conn.Close()
+		ch.conn = nil
+	}
+	ch.proof = ""
+}
+
+func (ch *channel) bind(ctx context.Context, c *benchmark.Client, trace *report.UDPStage, id *[16]byte, drops *socketDrops) (string, error) {
+	conn := ch.conn
 	enabled := drops != nil && platform.EnableUDPDrops(conn)
-	body, err := request(ctx, c, "open?stage="+strconv.Itoa(index), "")
+	path := "open?stage=" + strconv.Itoa(trace.Index)
+	if ch.resume {
+		path += "&resume=1"
+	}
+	body, err := request(ctx, c, path, ch.proof)
 	if err != nil {
 		return "", err
 	}
-	_, err = io.ReadFull(body, id[:])
+	reply, err := io.ReadAll(io.LimitReader(body, 33))
 	body.Close()
 	if err != nil {
 		return "", err
 	}
-	proof, baseline, err := challenge(conn, *id)
-	if err != nil {
-		return "", err
+	if len(reply) != 16 && len(reply) != 32 {
+		return "", errors.New("invalid UDP open response")
+	}
+	*id = [16]byte(reply[:16])
+	var proof string
+	if len(reply) == 32 {
+		if ch.proof == "" {
+			return "", errors.New("unexpected UDP binding reuse")
+		}
+		trace.Reused = true
+		proof = hex.EncodeToString(reply[16:32])
+	} else {
+		trace.FailureAt = "address_verification"
+		proof, ch.baseline, err = challenge(conn, *id, trace)
+		if err != nil {
+			return "", err
+		}
 	}
 	if err = conn.SetDeadline(time.Time{}); err != nil {
 		return "", err
 	}
 	if drops != nil {
-		drops.init(enabled, baseline)
+		drops.init(enabled, ch.baseline)
 	}
 	return proof, nil
 }
 
-func measureStage(parent context.Context, c *benchmark.Client, index int, spec stageSpec, addr *net.UDPAddr) (sample, error) {
-	result := sample{PayloadBytes: spec.size, TargetMbps: spec.rate, PlannedPackets: spec.n}
+func (ch *channel) measureStage(parent context.Context, c *benchmark.Client, trace *report.UDPStage, spec stageSpec, addr *net.UDPAddr) (sample, error) {
+	result := sample{Direction: spec.direction(), PayloadBytes: spec.size, TargetMbps: spec.rate, PlannedPackets: spec.n}
 	ctx, cancel := context.WithTimeout(parent, spec.duration+25*time.Second)
 	defer cancel()
-	conn, err := c.DialUDP(ctx, addr)
-	if err != nil {
-		return result, err
+	if ch.conn == nil {
+		conn, err := c.DialUDP(ctx, addr)
+		if err != nil {
+			return result, err
+		}
+		ch.conn = conn
 	}
-	defer conn.Close()
+	conn := ch.conn
 	stop := context.AfterFunc(ctx, func() { conn.Close() })
 	defer stop()
 	var id [16]byte
@@ -160,10 +208,11 @@ func measureStage(parent context.Context, c *benchmark.Client, index int, spec s
 	if spec.down {
 		counters = &result.ClientDrops
 	}
-	proof, err := bind(ctx, c, index, conn, &id, counters)
+	proof, err := ch.bind(ctx, c, trace, &id, counters)
 	if err != nil {
 		return result, err
 	}
+	trace.FailureAt = "transfer"
 	origin := time.Now()
 	var done chan error
 	if spec.down {
@@ -193,6 +242,7 @@ func measureStage(parent context.Context, c *benchmark.Client, index int, spec s
 	if err != nil {
 		return result, err
 	}
+	trace.FailureAt = "result"
 	body, err := request(ctx, c, "result", proof)
 	if err != nil {
 		return result, err
@@ -201,6 +251,13 @@ func measureStage(parent context.Context, c *benchmark.Client, index int, spec s
 	var data serverData
 	if err = json.NewDecoder(io.LimitReader(body, 16<<20)).Decode(&data); err != nil {
 		return result, err
+	}
+	if !stop() {
+		return result, ctx.Err()
+	}
+	ch.proof, ch.resume = proof, false
+	if result.ClientDrops.Observed != nil {
+		ch.baseline += *result.ClientDrops.Observed
 	}
 	result.ServerBuffers = data.Buffers
 	result.Download = data.Download

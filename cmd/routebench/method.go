@@ -23,7 +23,8 @@ The measured path includes both hosts, the client's access link, NAT and transit
    one-sided iid upper 95%% bound of 1-0.05^(1/n); correlated loss can be worse.
 2  UDP latency: %d datagrams per direction and size (64, 512, 1200 bytes),
    %s spacing. Echoes measure round trips; independent sequences measure
-   download and upload loss.
+   download and upload loss. Each size is attempted independently.
+   Missing sizes are excluded from per-size results and prevent an overall total.
 3  HTTPS: %d cold TLS 1.3 HTTP/2 requests, then connection reuse and a burst
    of 20 resources. This is an origin benchmark, not a third-party proxy test.
 4  TCP throughput: independent TLS streams, down x1, up x1, down x4, up x4, duplex.
@@ -45,6 +46,10 @@ The measured path includes both hosts, the client's access link, NAT and transit
    Each step reports received payload rate and directional packet loss.
    Higher steps in that direction are skipped after loss exceeds 5%%, the sender
    falls below 95%% of target, or a send buffer error or receive drop is observed.
+   A setup failure is not packet loss. One missed setup can be followed by
+   the next step. Two consecutive setup failures or an unverified transfer
+   stop that direction. JSON diagnostics.udp_stages records attempts and skips.
+   Consecutive steps may reuse a verified UDP address for up to 15 seconds.
    Raw UDP samples record buffer requests and kernel readbacks where available.
    Linux reports doubled buffer values, not usable payload capacity.
 

@@ -42,9 +42,9 @@ func Render(w io.Writer, r Report) {
 		fmt.Fprintf(t, "  Median handshake\t%s\n  P95 handshake\t%s\n  Mean absolute variation\t%s\n  Connection failure rate\t%s\n",
 			m.ms("p50"), m.ms("p95"), m.ms("mean_absolute_delta"), m.pct("failure"))
 	}
-	if m := r.Phases[UDPLatency].Metrics; len(m) > 0 {
+	if phase := r.Phases[UDPLatency]; len(phase.Metrics) > 0 || phase.Failure != "" {
 		fmt.Fprintln(t, "\n"+udpLatencyTitle)
-		renderUDPLatency(t, m)
+		renderUDPLatency(t, phase.Metrics, r.UDPStages)
 	}
 	if m := readings(r.Phases[HTTPS].Metrics); len(m) > 0 {
 		fmt.Fprintln(t, "\nHTTPS")
@@ -60,38 +60,63 @@ func Render(w io.Writer, r Report) {
 		renderRates(t, m)
 		renderLoad(t, m)
 	}
-	if m := r.Phases[UDPThroughput].Metrics; len(m) > 0 {
-		renderUDPThroughput(t, m)
+	if phase := r.Phases[UDPThroughput]; len(phase.Metrics) > 0 || phase.Failure != "" {
+		renderUDPThroughput(t, phase.Metrics, r.UDPStages)
 	}
 	t.Flush()
 	renderDiagnostics(w, r)
 }
 
-func renderUDPLatency(w io.Writer, m readings) {
+func missingUDP(stages []*UDPStage, name string) string {
+	for _, stage := range stages {
+		if stage.Name == name {
+			switch stage.Status {
+			case "skipped":
+				return "Skipped"
+			case "failed":
+				return "Failed"
+			}
+		}
+	}
+	return ""
+}
+
+func renderUDPLatency(w io.Writer, m readings, stages []*UDPStage) {
 	fmt.Fprintln(w, "  Payload\tDownload loss\tUpload loss\tMedian RTT\tP95 RTT")
 	for _, size := range []string{"64", "512", "1200"} {
+		if status := missingUDP(stages, size+" B"); status != "" {
+			fmt.Fprintf(w, "  %s B\t%s\t—\t—\t—\n", size, status)
+			continue
+		}
 		prefix := size + "."
 		fmt.Fprintf(w, "  %s B\t%s\t%s\t%s\t%s\n", size, m.pct(prefix+"download.loss"), m.pct(prefix+"upload.loss"),
 			m.ms(prefix+"rtt_p50"), m.ms(prefix+"rtt_p95"))
 	}
 }
 
-func renderUDPThroughput(w io.Writer, m readings) {
+func renderUDPThroughput(w io.Writer, m readings, stages []*UDPStage) {
 	header := false
 	for _, rate := range protocol.UDPStepMbps {
 		down := fmt.Sprintf("download.%d.", rate)
 		up := fmt.Sprintf("upload.%d.", rate)
 		_, download := m[down+"sent"]
 		_, upload := m[up+"sent"]
-		if !download && !upload {
+		target := fmt.Sprintf("%d Mbps", rate)
+		dl, ul := missingUDP(stages, "download "+target), missingUDP(stages, "upload "+target)
+		if !download && !upload && dl == "" && ul == "" {
 			continue
 		}
 		if !header {
 			fmt.Fprintln(w, "\n"+udpThroughputTitle+"\n  Target\tDownload\tLoss\tUpload\tLoss")
 			header = true
 		}
-		fmt.Fprintf(w, "  %d Mbps\t%s\t%s\t%s\t%s\n", rate,
-			m.mbps(down+"received"), m.pct(down+"loss"), m.mbps(up+"received"), m.pct(up+"loss"))
+		if dl == "" {
+			dl = m.mbps(down + "received")
+		}
+		if ul == "" {
+			ul = m.mbps(up + "received")
+		}
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\n", target, dl, m.pct(down+"loss"), ul, m.pct(up+"loss"))
 	}
 }
 

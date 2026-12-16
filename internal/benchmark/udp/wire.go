@@ -49,6 +49,16 @@ func stageAt(p protocol.Plan, index int) stageSpec {
 	return stageSpec{payloadSize, rate, n, p.StepTime, index < firstDownload, index >= firstDownload}
 }
 
+func (spec stageSpec) direction() string {
+	if spec.up && spec.down {
+		return "both"
+	}
+	if spec.down {
+		return "download"
+	}
+	return "upload"
+}
+
 func (spec stageSpec) echoes() int {
 	if spec.rate != 0 {
 		return 0
@@ -95,6 +105,8 @@ type serverData struct {
 }
 
 type trial struct {
+	index          int
+	reused         bool
 	spec           stageSpec
 	id, challenge  [16]byte
 	attempts       int

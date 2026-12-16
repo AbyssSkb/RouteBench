@@ -11,18 +11,20 @@ import (
 
 	"github.com/AbyssSkb/RouteBench/internal/progress"
 	"github.com/AbyssSkb/RouteBench/internal/protocol"
+	"github.com/AbyssSkb/RouteBench/internal/report"
 )
 
 type Client struct {
 	Dialer   *net.Dialer
 	Progress *progress.Progress
 
-	Addr  string       // numeric host:port; same for TLS and UDP
-	Base  string       // https://hostname:port
-	TLS   *tls.Config  // cloned before modification
-	HTTP  *http.Client // TLS1.3+HTTP2 pinned to addr, no redirects
-	Token string       // 32 lowercase hex digits
-	Plan  protocol.Plan
+	Addr      string       // numeric host:port; same for TLS and UDP
+	Base      string       // https://hostname:port
+	TLS       *tls.Config  // cloned before modification
+	HTTP      *http.Client // TLS1.3+HTTP2 pinned to addr, no redirects
+	Token     string       // 32 lowercase hex digits
+	Plan      protocol.Plan
+	UDPStages []*report.UDPStage
 }
 
 func (c *Client) Request(ctx context.Context, path string) (*http.Request, error) {

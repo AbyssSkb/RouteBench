@@ -19,6 +19,17 @@ const (
 	HTTPS         = "https"
 )
 
+type UDPStage struct {
+	Index     int                      `json:"index"`
+	Name      string                   `json:"name"`
+	Status    string                   `json:"status"`
+	Attempts  []string                 `json:"challenge_attempts,omitempty"`
+	Reused    bool                     `json:"reused_binding,omitempty"`
+	Detail    string                   `json:"detail,omitempty"`
+	FailureAt string                   `json:"failure_at,omitempty"`
+	Server    *protocol.UDPServerTrace `json:"server,omitempty"`
+}
+
 type Report struct {
 	Protocol, ClientVersion, ServerVersion string
 	Target, Endpoint, SourceID             string
@@ -29,6 +40,7 @@ type Report struct {
 	Client, Server                         platform.Environment
 	Phases                                 map[string]Result
 	Problems                               []string
+	UDPStages                              []*UDPStage
 }
 
 type Result struct {
@@ -79,10 +91,11 @@ type phaseDiagnostics struct {
 }
 
 type diagnostics struct {
-	Session []string                    `json:"session,omitempty"`
-	Client  []string                    `json:"client,omitempty"`
-	Server  []string                    `json:"server,omitempty"`
-	Phases  map[string]phaseDiagnostics `json:"phases,omitempty"`
+	UDPStages []*UDPStage                 `json:"udp_stages,omitempty"`
+	Session   []string                    `json:"session,omitempty"`
+	Client    []string                    `json:"client,omitempty"`
+	Server    []string                    `json:"server,omitempty"`
+	Phases    map[string]phaseDiagnostics `json:"phases,omitempty"`
 }
 
 // WriteJSON shares the original samples with the encoder; the UDP timelines
@@ -93,7 +106,8 @@ func (r Report) WriteJSON(w io.Writer) error {
 		Server: host{r.Server.HostStats, r.Server.Started},
 	}
 	diag := diagnostics{
-		Session: r.Problems, Client: r.Client.Flags, Server: r.Server.Flags,
+		UDPStages: r.UDPStages,
+		Session:   r.Problems, Client: r.Client.Flags, Server: r.Server.Flags,
 		Phases: make(map[string]phaseDiagnostics),
 	}
 	metrics := make(map[string]map[string]any, len(r.Phases))
